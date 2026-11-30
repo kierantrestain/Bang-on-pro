@@ -63,28 +63,55 @@ _OFFLINE_CLAUSES = (
     r"(?:add|enable|use) (?:our |the )?(?:existing |standard )?(?:graphics|lower thirds?|title card|branding)",
     r"(?:add|enable|include) (?:the )?(?:captions?|subtitles?)",
     r"(?:create|make|export) (?:(?:[0-9]+|" + "|".join(_NUM) + r") )?(?:(?:strong|standalone|good|short|best) )*(?:vertical|social|short[- ]form|shorts|reels?|tiktok) (?:clips?|versions?)",
+    # V1.8 deterministic fast paths for unambiguous technical requests (no reasoning call needed)
+    _SILENCE_CLAUSE := (
+        r"(?:cut|remove|delete|kill|strip|lose|trim|drop|get rid of) (?:out )?(?:all |every |each |any )?(?:of )?(?:the |those |my )?"
+        r"(?:silences?|silent (?:parts?|bits?|gaps?)|pauses?|gaps?|dead ?air)|no (?:more )?(?:pauses|silences?|gaps|dead ?air)|jump[- ]?cut (?:style|it)"
+    ),
+    r"(?:make (?:it|this|the (?:edit|cut|video|pacing)) )?(?:tighter|snappier|faster|punchier|quicker|pacier)(?: paced)?|tighten (?:it|this|everything)(?: up)?|speed (?:it|this) up|pick up the pace",
 )
+# Words that qualify or restrict another part of the request: if a clause the rules cannot follow holds
+# one, the understood parts are not done on their own (their meaning may depend on it).
+_QUALIFIERS = re.compile(r"\b(?:except|but not|not|don'?t|do not|never|without|only|unless|apart from|other than|instead|rather than|keep|leave|preserve|protect|retain|avoid)\b")
 _SCOPE_SUFFIX = re.compile(
     r" (?:from this episode|where appropriate|(?:(?:during|in|on) )?(?:the (?:opening|intro|start|beginning|cold open|ending|outro|close|closing|end)|"
     r"(?:this|the selected|this selected) (?:section|part|bit|range|debate))|(?:from|between) [0-9]+:[0-9]{2} (?:to|and|-) [0-9]+:[0-9]{2}|please)$"
 )
 
 
-def _fully_supported(text: str) -> bool:
+def clause_support(text: str) -> tuple[list[str], list[str]]:
+    """Split a request into clauses: (the ones the rules can carry out, the ones they cannot)."""
     text = re.sub(r"^please\s+|[.!?]+$", "", text.strip())
     text = re.sub(r"\bgraphics and lower thirds\b", "graphics", text)
     text = re.sub(r"(from|between) (\d+:\d{2}) and (\d+:\d{2})", r"\1 \2 to \3", text)
-    clauses = re.split(r"[,;]\s*(?:and |then |but )?|\s+(?:and then|and|then|but)\s+|[.!?]\s+", text)
+    clauses = [c.strip() for c in re.split(r"[,;]\s*(?:and |then |but )?|\s+(?:and then|and|then|but)\s+|[.!?]\s+", text) if c and c.strip()]
+    ok, other = [], []
     for clause in clauses:
-        clause = _SCOPE_SUFFIX.sub("", clause.strip())
-        if not any(re.fullmatch(pattern, clause) for pattern in _OFFLINE_CLAUSES):
-            return False
-    return True
+        core = _SCOPE_SUFFIX.sub("", clause)
+        (ok if any(re.fullmatch(pattern, core) for pattern in _OFFLINE_CLAUSES) else other).append(clause)
+    return ok, other
+
+
+def _fully_supported(text: str) -> bool:
+    return not clause_support(text)[1]
+
+
+def revision_suggestions(n_video: int) -> list[str]:
+    """Examples that fit this footage (no camera-cut ideas for a single camera)."""
+    base = ["cut all the silences", "remove the ums", "make it tighter", "tighten the opening", "add captions"]
+    return base + (["more reaction shots", "fewer camera cuts"] if n_video > 1 else []) + ["make three vertical shorts"]
 
 
 def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: float = 0.0, selected_range: tuple[float, float] | None = None) -> dict[str, Any]:
-    """Map a plain-language revision to ``{overlay, start_agent, range_sec, actions, not_understood}``."""
-    low = (text or "").lower()
+    """Map a plain-language revision to ``{overlay, start_agent, range_sec, actions, not_understood}``.
+
+    V1.8: the request is read clause by clause. Clauses the rules understand are carried out; the others are
+    returned in ``unsupported_clauses`` (for the reasoning Director, or reported to the editor). When an
+    unsupported clause qualifies the rest ("except", "but keep", "only"), nothing is done by the rules alone.
+    """
+    full_low = (text or "").lower()
+    supported, unsupported = clause_support(full_low)
+    low = ", ".join(supported) if unsupported else full_low
     pd = _pacing_defaults(profile)
     overlay: dict[str, Any] = {}
     agents: set[str] = set()
@@ -109,6 +136,11 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
         er(protect_punchline_pauses=True, protect_reaction_pauses=True, protected_pause_max_sec=round(min(8.0, pd["protected_pause_max_sec"] * 1.6), 3), reaction_pause_max_sec=round(min(15.0, pd["reaction_pause_max_sec"] * 1.5), 3))
         agents.add("rough_cut")
         actions.append("Longer protected beats before reveals and reactions")
+    if any(re.fullmatch(_SILENCE_CLAUSE, _SCOPE_SUFFIX.sub("", c)) for c in supported):
+        # every pause goes (about 0.1 s of breath either side of the words), the head and tail included
+        er(pause_policy="remove", keep_padding_sec=0.1, remove_silence=True)
+        agents.add("rough_cut")
+        actions.append("Remove every pause (about 0.1 s kept around the words)")
     if re.search(r"\bkeep every word\b|\bdon'?t cut (any )?words\b", low):
         er(remove_false_starts=False, remove_stutters=False, remove_repeated_phrases=False, remove_fillers=False)
         agents.add("rough_cut")
@@ -160,8 +192,10 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
         "start_agent": start,
         "range_sec": [round(rng[0], 3), round(rng[1], 3)] if rng else None,
         "actions": actions,
-        "not_understood": start is None or not _fully_supported(low),
-        "needs_selection": bool(re.search(r"\b(this|selected) (section|part|bit|range|debate)\b", low)) and selected_range is None,
+        "not_understood": start is None or (bool(unsupported) and any(_QUALIFIERS.search(c) for c in unsupported)),
+        "unsupported_clauses": unsupported,
+        "partial": bool(unsupported) and start is not None and not any(_QUALIFIERS.search(c) for c in unsupported),
+        "needs_selection": bool(re.search(r"\b(this|selected) (section|part|bit|range|debate)\b", full_low)) and selected_range is None,
     }
 
 
@@ -245,4 +279,4 @@ def timeline_to_master(state: Any, a: float, b: float) -> tuple[float, float] | 
     return (min(pts), max(pts)) if len(pts) == 2 else None
 
 
-__all__ = ["apply_revision_scope", "interpret_revision", "previous_spans", "timeline_to_master"]
+__all__ = ["apply_revision_scope", "clause_support", "interpret_revision", "previous_spans", "revision_suggestions", "timeline_to_master"]

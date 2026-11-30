@@ -25,7 +25,7 @@ from bangonpro.ai_engine.commands import (
     validate_timeline_command_batch,
 )
 from bangonpro.ai_engine.department.agent_roles import permission_violations
-from bangonpro.ai_engine.department.draft_qc import DraftView
+from bangonpro.ai_engine.department.draft_qc import DraftView, link_ops
 from bangonpro.ai_engine.department.edit_layer import (
     EditLayer,
     clip_signature,
@@ -193,7 +193,10 @@ class Workspace:
             before = self.compiled()
             bspans = self._spans(before)
             clip_tracks = {k: val[0] for k, val in bspans.items()}
-            bad = permission_violations(agent_id, [op for op in ops if not _inherited_grade(op, ops, before)], clip_tracks)
+            # V1.8: a clip's own sound follows its picture (and vice versa); mirrored ops inherit the permission
+            ops = link_ops(DraftView(self.state(), before), ops)
+            bad = permission_violations(agent_id, [op for op in ops if not op.get("_linked_from") and not _inherited_grade(op, ops, before)], clip_tracks)
+            ops = [{k: val for k, val in op.items() if k != "_linked_from"} for op in ops]
             if bad:
                 raise ToolError("PERMISSION_DENIED", "; ".join(bad[:4]), hint="Delegate this change to the agent that owns it (bop_agents)")
             locked_tracks = set(self.layer.doc.get("locked_tracks", []))

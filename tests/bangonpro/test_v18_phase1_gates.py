@@ -274,3 +274,30 @@ def test_committed_t1_evidence_is_complete() -> None:
             pytest.skip(f"{p} not generated in this checkout")
         doc = json.loads(p.read_text(encoding="utf-8"))
         assert {c["id"] for c in doc["checks"]} >= {"T1.1", "T1.2", "T1.3", "T1.3b", "T1.3c", "T1.4", "T1.5", "T1.6", "T1.7", "T1.8"}
+
+
+# ---------------------------------------------------------------------- linked edits (defect 2)
+def _single_cam_compiled():
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="link",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "x", "display_name": "x", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    for i, (src, tl) in enumerate(((0, 0), (300, 150), (600, 300))):
+        for tid, stream in (("V1", "video"), ("A1", "audio")):
+            b.add_operation("place_clip", media_ref="media_cam", clip_id=f"s{i}_{tid}", track_id=tid, in_frame=src, out_frame=src + 149, timeline_start=tl, params={"stream": stream})
+    return compile_command_batches([b.build()])
+
+
+def test_linked_edits_keep_picture_and_sound_together(tmp_path: Path) -> None:
+    from bangonpro.ai_engine.department.draft_qc import link_ops
+
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir=str(tmp_path))
+    v = DraftView(st, _single_cam_compiled())
+    ops = link_ops(v, [{"type": "delete_clip", "clip_id": "s1_V1"}, {"type": "trim_clip", "clip_id": "s2_A1", "params": {"in_frame": 610, "out_frame": 740}}])
+    by = {(o["type"], o["clip_id"]): o for o in ops}
+    assert ("delete_clip", "s1_A1") in by and by[("delete_clip", "s1_A1")]["_linked_from"] == "s1_V1"
+    assert by[("trim_clip", "s2_V1")]["params"] == {"in_frame": 610, "out_frame": 740}
+    # a deliberate split edit stays on one track, and the flag never reaches the timeline
+    solo = link_ops(v, [{"type": "trim_clip", "clip_id": "s0_A1", "params": {"out_frame": 160, "unlinked": True}}])
+    assert len(solo) == 1 and "unlinked" not in solo[0]["params"]

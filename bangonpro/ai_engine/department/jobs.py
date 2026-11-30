@@ -1299,8 +1299,12 @@ class ProductionJob:
             if sel is not None:
                 rec["selection_limited"] = True
             rec["status"] = "needs_selection" if plan["needs_selection"] else "not_understood"
+            from bangonpro.ai_engine.department.revisions import revision_suggestions
+
+            n_video = sum(1 for a in st_now.media_assets.values() if a.has_video)
+            not_done = "; ".join(f"'{c}'" for c in plan.get("unsupported_clauses") or []) or "the request"
             rec["message"] = ("Select the section on the timeline, then send the revision again" if plan["needs_selection"]
-                              else "The full instruction could not be interpreted. Try e.g. 'tighten the opening', 'more reaction shots', 'preserve the suspense before reveals', 'five vertical clips'")
+                              else f"Not understood by the built-in rules: {not_done}. Try e.g. " + ", ".join(f"'{x}'" for x in revision_suggestions(n_video)[:5]))
             self._event("executive", "revision_" + rec["status"], {"instruction": instruction})
             self.doc["last_revision"] = rec
             self._save(force=True)
@@ -1333,8 +1337,12 @@ class ProductionJob:
         st = self.state or self._latest_state()
         rec.update({"status": doc["status"], "processing_sec": round(time.perf_counter() - t0, 3), "snapshot": str(snap),
                     "rerun_from": plan["start_agent"], "kept_from_previous": st.metadata.get("revision_scope_applied")})
+        if plan.get("unsupported_clauses"):
+            # V1.8: never drop part of a request silently
+            rec["not_done"] = list(plan["unsupported_clauses"])
+            rec["message"] = "Done: " + "; ".join(plan["actions"]) + ". Not done yet: " + "; ".join(f"'{c}'" for c in plan["unsupported_clauses"])
         self.doc["revisions"].append(rec)
-        self.doc["last_revision"] = {k: rec[k] for k in ("revision", "instruction", "status")}
+        self.doc["last_revision"] = {k: rec[k] for k in ("revision", "instruction", "status", "message", "not_done") if k in rec}
         self._event("executive", "revision_completed", {"revision": rec["revision"], "status": doc["status"]})
         self._save(force=True)
         return rec

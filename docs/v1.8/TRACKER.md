@@ -122,3 +122,19 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
    forced alignment of the cue's first word against the audio (or a CTC aligner from the bundled models),
    then re-run `run_acceptance t1 --brief "cut all the silences and add captions"`.
 8. **Phase 2** onwards: unify the Director around `mcp/execution.py`; replace the 8-pattern gate.
+
+## Checkpoint 2 (in progress, not full-suite verified)
+
+- **CI on checkpoint 1** (`bc5cf98e5`): the Linux C++ build and CTest pass (the bridge changes compile);
+  Python suite 259 passed, 1 failed (`test_v14_agents_mcp.py::test_stdio_protocol_conventions`, KeyError
+  'result' on initialize, Linux only, passes on macOS; not yet diagnosed). The long-form journey ended
+  `completed_with_errors` (a blocking QC defect in the 10-minute 3-camera show; run
+  `tests/bangonpro/run_v17_longform.py` and read `qc_blocked` in the job to see which). macOS build cancelled.
+- **Linked edits** (defect 2): `draft_qc.link_ops` mirrors trims/moves/splits/deletes onto a clip's own
+  sound or picture (same source, same span) in `Workspace.apply`; `params.unlinked: true` keeps a J/L cut.
+- **Phase 2 start** (defect 5): `revisions.py` reads requests clause by clause; new deterministic fast
+  paths ("cut all the silences", "remove the dead air", "make it tighter"); understood clauses run, the
+  rest are reported as "Not done yet" (`not_done`); a qualifying clause ("but leave…", "except…") stops
+  partial execution and goes to the reasoning fallback; suggestions fit the footage.
+- **Next**: full suite; diagnose the two CI failures; route `not_done` clauses to `reasoning_fallback`
+  from the CLI `revise`; T3 on FX3; caption alignment (T1.7); rollback (T4).

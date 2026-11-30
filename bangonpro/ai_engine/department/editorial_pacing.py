@@ -626,7 +626,7 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
     keep_pad = float(rules.get("keep_padding_sec", er.get("keep_padding_sec", 0.2)))
     guard = float(rules["edge_guard_sec"])
     trim_setup = bool(er.get("trim_setup_delay", True)) and state.intent.remove_setup_delay
-    remove_silence = bool(state.intent.remove_silence)
+    remove_silence = bool(state.intent.remove_silence) or bool(er.get("remove_silence"))  # V1.8: a revision can ask for it
     excise_interruptions = bool(er.get("excise_interruption_gaps", True)) and (state.intent.remove_silence or state.intent.build_rough_cut)
     evidence = speech_evidence(state)
 

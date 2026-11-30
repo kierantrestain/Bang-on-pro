@@ -272,6 +272,54 @@ def check_draft(v: DraftView) -> list[dict[str, Any]]:
     return sorted(out, key=lambda d: (d["start"], d["code"]))
 
 
+# ---------------------------------------------------------------------- V1.8 linked edits
+LINKED_STRUCTURAL_OPS = ("delete_clip", "trim_clip", "move_clip", "split_clip")
+
+
+def linked_partner(v: DraftView, clip: CompiledClip) -> CompiledClip | None:
+    """The clip's own sound (or picture): same source file, same place on the other primary track."""
+    other = v.c.a1_clips if clip.track_id == "V1" else v.c.v1_clips if clip.track_id == "A1" else []
+    return next((c for c in other if c.media_ref and c.media_ref == clip.media_ref and c.timeline_start == clip.timeline_start
+                 and c.timeline_end_inclusive == clip.timeline_end_inclusive), None)
+
+
+def link_ops(v: DraftView, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """V1.8: picture and its own sound are edited together.
+
+    A trim, move, split or delete on a V1/A1 clip whose partner on the other track comes from the same
+    source file over the same span is mirrored onto the partner (trims as the same change of in/out), so an
+    agent can no longer leave the two tracks holding different clips (the V1.7 draft with 14 audio and 12
+    video clips). Picture-only edits over separate dialogue (a camera switch over a recorder) involve
+    different files and are untouched. ``params.unlinked: true`` keeps a deliberate split edit (J/L cut).
+    Mirrored operations carry ``_linked_from`` so the caller can grant them the original's permission.
+    """
+    named = {op.get("clip_id") for op in ops if op.get("clip_id")}
+    out: list[dict[str, Any]] = []
+    for op in ops:
+        params = dict(op.get("params") or {})
+        unlinked = bool(params.pop("unlinked", False))
+        op = {**op, "params": params}
+        out.append(op)
+        if unlinked or op.get("type") not in LINKED_STRUCTURAL_OPS:
+            continue
+        clip = v.clip(op.get("clip_id"))
+        mate = linked_partner(v, clip) if clip is not None else None
+        if mate is None or mate.clip_id in named:
+            continue
+        mp = dict(params)
+        if op["type"] == "trim_clip":
+            if "in_frame" in params:
+                mp["in_frame"] = mate.in_frame + (int(params["in_frame"]) - clip.in_frame)
+            if "out_frame" in params:
+                mp["out_frame"] = mate.out_frame + (int(params["out_frame"]) - clip.out_frame)
+        mirrored = {**op, "clip_id": mate.clip_id, "params": mp, "_linked_from": clip.clip_id}
+        if "track_id" in mirrored:
+            mirrored["track_id"] = mate.track_id
+        out.append(mirrored)
+        named.add(mate.clip_id)
+    return out
+
+
 # ---------------------------------------------------------------------- V1.8 timeline integrity
 # Errors that stop a job being reported complete (the master specification's QC errors). Other errors
 # keep their severity and appear in the review list, as before V1.8.
@@ -750,4 +798,4 @@ def fix_ops(v: DraftView, defect: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-__all__ = ["BLOCKING_CODES", "DraftView", "check_draft", "fix_ops", "place_asset_ops", "remove_range_ops", "switch_camera_ops"]
+__all__ = ["BLOCKING_CODES", "DraftView", "check_draft", "fix_ops", "link_ops", "linked_partner", "place_asset_ops", "remove_range_ops", "switch_camera_ops"]
