@@ -114,7 +114,12 @@ def reasoning_fallback(job: str, instruction: str, rec: dict[str, Any], *, allow
                "interrupted": "Stopped; the task resumes where it stopped"}.get(out["status"], f"The agents could not complete this: {out['status']}")
         if path == "skill" and out["status"] == "verified":
             msg = f"Done with a learned skill, no reasoning call ({res.get('edits', 0)} edits, verified by Quality Control)"
-        job_obj.doc["last_revision"] = {"revision": rec["revision"], "instruction": instruction, "status": out["status"], "message": msg, "path": path}
+        if out["status"] == "needs_input" and out.get("questions"):
+            msg = "The Director needs one answer before editing: " + " ".join(str(q) for q in out["questions"])[:400]
+        # V1.8: the Director's reading of the request (including any choice it made between readings) is shown to the editor
+        understanding = next((t.get("understanding") for t in reversed(out.get("trace") or []) if t.get("phase") == "plan" and t.get("understanding")), None)
+        job_obj.doc["last_revision"] = {"revision": rec["revision"], "instruction": instruction, "status": out["status"], "message": msg, "path": path,
+                                        **({"understanding": str(understanding)[:600]} if understanding else {})}
         job_obj._save(force=True)
 
     if rec.get("selection_limited"):

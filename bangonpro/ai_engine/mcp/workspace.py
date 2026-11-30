@@ -194,7 +194,7 @@ class Workspace:
             bspans = self._spans(before)
             clip_tracks = {k: val[0] for k, val in bspans.items()}
             # V1.8: a clip's own sound follows its picture (and vice versa); mirrored ops inherit the permission
-            ops = link_ops(DraftView(self.state(), before), ops)
+            ops = link_ops(DraftView(self.state(), before), ops, agent_id=agent_id)
             bad = permission_violations(agent_id, [op for op in ops if not op.get("_linked_from") and not _inherited_grade(op, ops, before)], clip_tracks)
             ops = [{k: val for k, val in op.items() if k != "_linked_from"} for op in ops]
             if bad:

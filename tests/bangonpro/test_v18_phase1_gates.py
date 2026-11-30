@@ -301,3 +301,143 @@ def test_linked_edits_keep_picture_and_sound_together(tmp_path: Path) -> None:
     # a deliberate split edit stays on one track, and the flag never reaches the timeline
     solo = link_ops(v, [{"type": "trim_clip", "clip_id": "s0_A1", "params": {"out_frame": 160, "unlinked": True}}])
     assert len(solo) == 1 and "unlinked" not in solo[0]["params"]
+
+
+# ---------------------------------------------------------------------- long-form journey regressions
+def _seg(sid: str, speaker: str, s: float, e: float, words: list[tuple[str, float, float]]) -> TranscriptSegment:
+    return TranscriptSegment(segment_id=sid, start_sec=s, end_sec=e, speaker_id=speaker, camera_id="cam", text=" ".join(w for w, _, _ in words),
+                             confidence=0.9, is_low_confidence=False, energy_db=-20.0, is_neural_inference=True, transcript_quality="neural",
+                             words=[{"word": w, "start_sec": a, "end_sec": b, "timing": "asr"} for w, a, b in words])
+
+
+def test_gap_neighbours_tolerate_acoustic_edges() -> None:
+    """A pause inside one speaker's turn stays a turn beat when the gap is measured from the sound.
+
+    ASR started the host's next segment 0.3 s before the sound did; matching edges within 50 ms skipped
+    it and took the guest's line after it, so the pause was compressed as a turn change (V1.8 long-form).
+    """
+    from bangonpro.ai_engine.department.editorial_pacing import (
+        SegmentIndex,
+        classify_gap,
+    )
+
+    segs = [_seg("a", "Host", 7.0, 8.6, [("every", 7.4, 7.8), ("week.", 8.2, 8.6)]),
+            _seg("b", "Host", 9.9, 14.0, [("And", 9.9, 10.4), ("then", 10.4, 10.8)]),
+            _seg("c", "Guest", 14.5, 20.0, [("Right", 14.5, 15.0)])]
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir="/tmp")
+    st.transcript_segments = segs
+    st.metadata["editorial_context"] = {"moments": []}
+    idx = SegmentIndex(segs)
+    prev, nxt = idx.neighbours(8.65, 10.2)  # acoustic gap: after "week." until "And" is heard
+    assert prev is segs[0] and nxt is segs[1]
+    rules = {"protect_question_pauses": True, "protect_punchline_pauses": True, "protect_reaction_pauses": True}
+    assert classify_gap((8.65, 10.2), st, [], rules, idx)[0] == "turn_beat"
+    # a gap between two words of one segment is that speaker mid-thought
+    assert idx.neighbours(7.8, 8.2) == (segs[0], segs[0])
+    assert classify_gap((7.8, 8.2), st, [], rules, idx)[0] == "turn_beat"
+    # a real turn change is still one
+    assert classify_gap((10.8, 14.5), st, [], rules, idx)[0] == "turn_gap"
+
+
+def test_punctuation_token_is_not_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ASR's "-" after a cut-off question owns the silence after it; it must not hold the pause open."""
+    import numpy as np
+
+    from bangonpro.ai_engine.department import editorial_pacing as ep
+
+    win = ep.ENERGY_WINDOW_SEC
+    env = np.full(int(12.0 / win), -60.0, dtype=np.float32)
+    for s, e in ((1.0, 2.0), (6.0, 7.0), (9.0, 10.0)):  # sound under "how do you", "Honestly", "Let us"
+        env[int(s / win):int(e / win)] = -20.0
+    monkeypatch.setattr(ep, "_dialogue_envelope", lambda state, cam=None: (env, -40.0, "cam"))
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir="/tmp")
+    st.transcript_segments = [
+        _seg("a", "Host", 1.0, 2.5, [("how", 1.0, 1.3), ("you", 1.3, 2.0), ("-", 2.0, 2.5)]),
+        _seg("b", "Guest", 6.0, 7.0, [("Honestly", 6.0, 7.0)]),
+        _seg("c", "Host", 8.9, 10.0, [("-", 8.9, 9.0), ("Let", 9.0, 9.4), ("us", 9.4, 10.0)]),
+    ]
+    words = ep.refined_words(st)
+    raw = [(1.0, 1.3), (1.3, 2.0), (2.0, 2.5), (6.0, 7.0), (8.9, 9.0), (9.0, 9.4), (9.4, 10.0)]
+    by = dict(zip(raw, words, strict=True))
+    assert by[(2.0, 2.5)] == (by[(1.3, 2.0)][1],) * 2  # cut-off dash collapses onto "you"
+    assert by[(8.9, 9.0)] == (by[(9.0, 9.4)][0],) * 2  # leading dash collapses onto "Let", not the guest
+    gaps = ep._word_gaps(st, 0.0, 12.0, words)
+    assert any(abs(a - 2.0) < 0.02 and abs(b - 6.0) < 0.02 for a, b in gaps), gaps
+
+
+def test_caption_word_heard_before_a_camera_change_keeps_its_onset() -> None:
+    from bangonpro.ai_engine.department.editorial_captions import edited_words
+
+    seg = _seg("a", "Guest", 10.0, 12.0, [("Before", 10.0, 10.6), ("we", 10.6, 10.9)])
+    # picture switches camera at master 10.2 with nothing removed: the word's onset plays in the first shot
+    shots = [{"master_sync_in_sec": 5.0, "master_sync_out_sec": 10.2, "timeline_in_sec": 0.0, "timeline_out_sec": 5.2},
+             {"master_sync_in_sec": 10.2, "master_sync_out_sec": 15.0, "timeline_in_sec": 5.2, "timeline_out_sec": 10.0}]
+    w = edited_words([seg], shots)[0]
+    assert w["word"] == "Before" and abs(w["start"] - 5.0) < 1e-6
+    # a real cut (material removed before the shot) still starts the word on the shot's first frame
+    cut = [{"master_sync_in_sec": 5.0, "master_sync_out_sec": 9.0, "timeline_in_sec": 0.0, "timeline_out_sec": 4.0},
+           {"master_sync_in_sec": 10.2, "master_sync_out_sec": 15.0, "timeline_in_sec": 4.0, "timeline_out_sec": 8.8}]
+    assert abs(edited_words([seg], cut)[0]["start"] - 4.0) < 1e-6
+
+
+def test_t3_fast_paths_for_shorts_and_punchier_sections() -> None:
+    from bangonpro.ai_engine.department.revisions import interpret_revision
+
+    p = interpret_revision("make three vertical shorts", _profile(), duration_sec=97.6)
+    assert not p["not_understood"] and p["actions"] == ["3 standalone vertical clip(s)"]
+    p = interpret_revision("make this part punchier", _profile(), duration_sec=97.6, selected_range=(20.0, 32.0))
+    assert not p["not_understood"] and not p["needs_selection"] and p["actions"] == ["Tighter pacing"]
+    assert interpret_revision("make this part punchier", _profile(), duration_sec=97.6)["needs_selection"]
+    # free-form editorial requests go to the Director, whole
+    for text in ("move the bit about Netflix to the start", "zoom in when I say 'not even close'"):
+        p = interpret_revision(text, _profile(), duration_sec=97.6)
+        assert p["not_understood"] and p["unsupported_clauses"]
+
+
+def _apply_agent_ops(base, ops: list[dict], agent: str = "rough_cut"):
+    from bangonpro.ai_engine.commands import validate_timeline_command_batch
+
+    out = []
+    for i, op in enumerate(ops, 1):
+        o = {k: val for k, val in op.items() if k in ("type", "clip_id", "track_id", "media_ref", "frame_range", "params") and val is not None}
+        o["op_id"], o["confidence"] = f"{agent}_t_{i:03d}", 1.0
+        if "frame_range" in o:
+            o["frame_range"] = {**o["frame_range"], "fps_num": FPS[0], "fps_den": FPS[1]}
+        o.setdefault("params", {})["agent_id"] = agent
+        out.append(o)
+    batch = validate_timeline_command_batch({"api_version": "1.0", "request_id": "agent_move", "project_id": "p", "sequence_id": "seq", "expected_revision": 1,
+                                             "actor": {"agent_id": agent, "role": agent, "requires_approval": False}, "transaction_label": "move", "dry_run": False, "operations": out})
+    return compile_command_batches([base, batch])
+
+
+def test_move_range_reorders_every_track_without_overlap(tmp_path: Path) -> None:
+    """T3 "move the bit about X to the start": a ripple move, picture and sound together, nothing lost."""
+    from bangonpro.ai_engine.department.draft_qc import move_range_ops
+
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="base",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "x", "display_name": "x", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    for i, (src, tl) in enumerate(((0, 0), (300, 150), (600, 300))):
+        for tid, stream in (("V1", "video"), ("A1", "audio")):
+            b.add_operation("place_clip", media_ref="media_cam", clip_id=f"s{i}_{tid}", track_id=tid, in_frame=src, out_frame=src + 149, timeline_start=tl, params={"stream": stream})
+    base = b.build()
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir=str(tmp_path))
+    v = DraftView(st, compile_command_batches([base]))
+    fps = FPS[0] / FPS[1]
+
+    def order(compiled, tid):
+        return [(c.in_frame, c.timeline_start, c.timeline_end_inclusive + 1) for c in sorted(compiled.track_lists()[tid], key=lambda c: c.timeline_start)]
+
+    # the middle section (source 300-449) to the start
+    after = _apply_agent_ops(base, move_range_ops(v, 150 / fps, 300 / fps, 0.0))
+    for tid in ("V1", "A1"):
+        assert order(after, tid) == [(300, 0, 150), (0, 150, 300), (600, 300, 450)], order(after, tid)
+    # part of the first clip (frames 75-149) to the end: split, no gap, same total length
+    after = _apply_agent_ops(base, move_range_ops(v, 75 / fps, 150 / fps, 450 / fps))
+    v1 = order(after, "V1")
+    assert v1 == order(after, "A1")
+    assert [x[1] for x in v1] == [0, 75, 225, 375] and v1[-1] == (75, 375, 450), v1
+    with pytest.raises(ValueError):
+        move_range_ops(v, 150 / fps, 300 / fps, 200 / fps)  # destination inside the section

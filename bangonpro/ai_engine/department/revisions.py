@@ -62,17 +62,15 @@ _OFFLINE_CLAUSES = (
     r"(?:remove|trim) (?:the )?(?:fillers?|ums?|uhs?|false starts|stutters)",
     r"(?:add|enable|use) (?:our |the )?(?:existing |standard )?(?:graphics|lower thirds?|title card|branding)",
     r"(?:add|enable|include) (?:the )?(?:captions?|subtitles?)",
-    r"(?:create|make|export) (?:(?:[0-9]+|" + "|".join(_NUM) + r") )?(?:(?:strong|standalone|good|short|best) )*(?:vertical|social|short[- ]form|shorts|reels?|tiktok) (?:clips?|versions?)",
+    r"(?:create|make|export) (?:(?:[0-9]+|" + "|".join(_NUM) + r") )?(?:(?:strong|standalone|good|short|best) )*(?:vertical|social|short[- ]form|shorts|reels?|tiktok) (?:clips?|versions?|shorts|reels|tiktoks?)",
     # V1.8 deterministic fast paths for unambiguous technical requests (no reasoning call needed)
     _SILENCE_CLAUSE := (
         r"(?:cut|remove|delete|kill|strip|lose|trim|drop|get rid of) (?:out )?(?:all |every |each |any )?(?:of )?(?:the |those |my )?"
         r"(?:silences?|silent (?:parts?|bits?|gaps?)|pauses?|gaps?|dead ?air)|no (?:more )?(?:pauses|silences?|gaps|dead ?air)|jump[- ]?cut (?:style|it)"
     ),
-    r"(?:make (?:it|this|the (?:edit|cut|video|pacing)) )?(?:tighter|snappier|faster|punchier|quicker|pacier)(?: paced)?|tighten (?:it|this|everything)(?: up)?|speed (?:it|this) up|pick up the pace",
+    (r"(?:make (?:it|this|the (?:edit|cut|video|pacing)|(?:this|the selected|this selected) (?:part|section|bit|range)) )?(?:tighter|snappier|faster|punchier|quicker|pacier)(?: paced)?"
+     r"|tighten (?:it|this|everything)(?: up)?|speed (?:it|this) up|pick up the pace"),
 )
-# Words that qualify or restrict another part of the request: if a clause the rules cannot follow holds
-# one, the understood parts are not done on their own (their meaning may depend on it).
-_QUALIFIERS = re.compile(r"\b(?:except|but not|not|don'?t|do not|never|without|only|unless|apart from|other than|instead|rather than|keep|leave|preserve|protect|retain|avoid)\b")
 _SCOPE_SUFFIX = re.compile(
     r" (?:from this episode|where appropriate|(?:(?:during|in|on) )?(?:the (?:opening|intro|start|beginning|cold open|ending|outro|close|closing|end)|"
     r"(?:this|the selected|this selected) (?:section|part|bit|range|debate))|(?:from|between) [0-9]+:[0-9]{2} (?:to|and|-) [0-9]+:[0-9]{2}|please)$"
@@ -105,9 +103,9 @@ def revision_suggestions(n_video: int) -> list[str]:
 def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: float = 0.0, selected_range: tuple[float, float] | None = None) -> dict[str, Any]:
     """Map a plain-language revision to ``{overlay, start_agent, range_sec, actions, not_understood}``.
 
-    V1.8: the request is read clause by clause. Clauses the rules understand are carried out; the others are
-    returned in ``unsupported_clauses`` (for the reasoning Director, or reported to the editor). When an
-    unsupported clause qualifies the rest ("except", "but keep", "only"), nothing is done by the rules alone.
+    V1.8: the request is read clause by clause; clauses the rules cannot carry out are returned in
+    ``unsupported_clauses`` so the editor is told exactly which part was not understood, and the whole
+    instruction goes to the reasoning Director.
     """
     full_low = (text or "").lower()
     supported, unsupported = clause_support(full_low)
@@ -120,7 +118,7 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
     def er(**kv: Any) -> None:
         overlay.setdefault("editing_rules", {}).update(kv)
 
-    tighten = re.search(r"\b(tighten|tighter|tight|faster|quicker|pick up the pace|cut (it )?down|shorten|snappier|trim)\b", low)
+    tighten = re.search(r"\b(tighten|tighter|tight|faster|quicker|pick up the pace|cut (it )?down|shorten|snappier|punchier|pacier|trim)\b", low)
     natural = re.search(r"\b(keep|preserve|retain)\b[^.]*\b(natural|conversation|rhythm|flow|breath)", low) or re.search(r"\b(looser|loosen|breathe|breathing room|slower)\b", low)
     if tighten:
         f = 0.85 if natural else 0.6  # "tighten ... but keep the natural conversation" = gentle
@@ -192,9 +190,10 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
         "start_agent": start,
         "range_sec": [round(rng[0], 3), round(rng[1], 3)] if rng else None,
         "actions": actions,
-        "not_understood": start is None or (bool(unsupported) and any(_QUALIFIERS.search(c) for c in unsupported)),
+        # An unknown part defers the whole instruction to the reasoning Director: it can carry out the request
+        # coherently, while doing only the understood part could change what the rest means.
+        "not_understood": start is None or bool(unsupported),
         "unsupported_clauses": unsupported,
-        "partial": bool(unsupported) and start is not None and not any(_QUALIFIERS.search(c) for c in unsupported),
         "needs_selection": bool(re.search(r"\b(this|selected) (section|part|bit|range|debate)\b", full_low)) and selected_range is None,
     }
 

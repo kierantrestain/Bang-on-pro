@@ -272,9 +272,11 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
     """
     import numpy as np
 
-    raw: list[tuple[float, float]] = sorted(
-        (float(w["start_sec"]), float(w["end_sec"])) for s in state.transcript_segments for w in et.segment_words(s) if w["end_sec"] > w["start_sec"]
+    timed = sorted(
+        (float(w["start_sec"]), float(w["end_sec"]), not et.is_speech_token(w.get("word")), str(getattr(s, "speaker_id", "") or ""))
+        for s in state.transcript_segments for w in et.segment_words(s) if w["end_sec"] > w["start_sec"]
     )
+    raw: list[tuple[float, float]] = [(s, e) for s, e, _, _ in timed]
     if not raw:
         return []
     env_info = _dialogue_envelope(state)
@@ -297,6 +299,13 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
     offset = to_cam(0.0)
     out: list[tuple[float, float]] = []
     for k, (s, e) in enumerate(raw):
+        if timed[k][2]:
+            # A token with no letters or digits ("-" for a cut-off, a lone "...") is not speech: ASR
+            # gives it the silence next to a word, which would otherwise hold a pause open by up to
+            # half a second. It collapses onto the word it touches (resolved after the loop).
+            p = out[-1][1] if out else s
+            out.append((p, p))
+            continue
         lo = max(s - WORD_SEARCH_SEC, out[-1][1] if out else 0.0)
         hi = min(e + WORD_SEARCH_SEC, raw[k + 1][0] if k + 1 < len(raw) else e + WORD_SEARCH_SEC)
         a = max(0, int((to_cam(lo)) / ENERGY_WINDOW_SEC))
@@ -357,6 +366,25 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
         s2 = i0 * ENERGY_WINDOW_SEC - offset
         e2 = (i1 + 1) * ENERGY_WINDOW_SEC - offset
         out.append((max(prev_end, min(s2, e)), min(nxt, max(e2, s2 + ENERGY_WINDOW_SEC))))
+    # Punctuation tokens: onto the previous word's end ("you -" cut off) or the next word's start
+    # ("- Let us"): the neighbour from the same speaker, else whichever is nearer in the ASR timing.
+    punct = [k for k in range(len(raw)) if timed[k][2]]
+
+    def _side(k: int) -> str:
+        same_prev = k > 0 and timed[k - 1][3] == timed[k][3]
+        same_next = k + 1 < len(raw) and timed[k + 1][3] == timed[k][3]
+        if same_prev != same_next:
+            return "prev" if same_prev else "next"
+        d_prev = raw[k][0] - raw[k - 1][1] if k > 0 else float("inf")
+        d_next = raw[k + 1][0] - raw[k][1] if k + 1 < len(raw) else float("inf")
+        return "next" if d_next < d_prev else "prev"
+
+    for k in punct:
+        if _side(k) == "prev" and k > 0:
+            out[k] = (out[k - 1][1], out[k - 1][1])
+    for k in reversed(punct):
+        if _side(k) == "next" and k + 1 < len(raw):
+            out[k] = (out[k + 1][0], out[k + 1][0])
     return out
 
 
@@ -419,9 +447,18 @@ class SegmentIndex:
         self.starts = [s.start_sec for s in self.by_start]
 
     def neighbours(self, s0: float, e0: float) -> tuple[Any, Any]:
-        i = bisect.bisect_right(self.ends, s0 + 0.05) - 1
-        j = bisect.bisect_left(self.starts, e0 - 0.05)
-        return (self.by_end[i] if i >= 0 else None), (self.by_start[j] if j < len(self.by_start) else None)
+        """The speech either side of a gap: the last segment that started before it and the first that
+        ends after it.
+
+        Gap edges are measured from the sound (acoustic word edges) while segment edges come from ASR,
+        which typically starts a segment early and ends it late by a few hundred ms; matching edges
+        within 50 ms skipped the segment that really bounds the gap and classified a pause inside one
+        host turn as a turn change to the guest (V1.8 long-form journey). A gap inside one segment
+        returns that segment on both sides.
+        """
+        i = bisect.bisect_left(self.starts, s0 - 0.02) - 1
+        j = bisect.bisect_right(self.ends, e0 + 0.02)
+        return (self.by_start[i] if i >= 0 else None), (self.by_end[j] if j < len(self.by_end) else None)
 
 
 def classify_gap(
@@ -445,6 +482,13 @@ def classify_gap(
             if float(ev["start_sec"]) - 0.35 <= e0 and float(ev["end_sec"]) + 0.35 >= s0:
                 reasons.append(f"non-speech {ev.get('kind_hint', 'activity')} on the mics")
                 return "reaction_beat", reasons
+    if prev is not None and prev is nxt:
+        # a pause between two words of one segment: one speaker mid-thought
+        if (gap[1] - gap[0]) <= TURN_BEAT_MAX_SEC:
+            reasons.append("beat inside one speaker's turn")
+            return "turn_beat", reasons
+        reasons.append("same-speaker pause")
+        return "dead_air", reasons
     if rules.get("protect_question_pauses", True) and prev is not None and prev.is_neural_inference:
         # The beat after a question is for the answer, or a short rhetorical pause. A long silence
         # after which the asker simply carries on (nobody answered) is dead air (V1.7 long-form
@@ -678,10 +722,14 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
     cuts: list[dict[str, Any]] = []
     if remove_silence:
         candidates: list[tuple[float, float]] = []
-        word_gaps = _word_gaps(state, start_bound, end_bound, acoustic_words or None) if rules.get("remove_all_silence") else None
+        # V1.8: pause candidates are the gaps between the words' measured (acoustic) edges whenever words
+        # and audio exist, whatever the policy; the policy only decides how much of each pause is kept.
+        # ASR segment ends run past the real end of speech (often by ~0.5 s), so gaps measured from them kept
+        # extra dead air on top of the planned pause.
+        word_gaps = _word_gaps(state, start_bound, end_bound, acoustic_words) if acoustic_words else None
+        if word_gaps is None and rules.get("remove_all_silence"):
+            word_gaps = _word_gaps(state, start_bound, end_bound)
         if word_gaps is not None:
-            # V1.8 remove-all: every pause between words is a candidate, including pauses inside one
-            # ASR segment (segment evidence would otherwise hide them from the silence detector).
             candidates = word_gaps
         else:
             for iv in state.silence_intervals:
@@ -841,6 +889,8 @@ def pacing_metrics(state: ProjectAnalysisState, kept: list[TimeInterval], *, dec
                     break
     lost = []
     for w in words:
+        if not et.is_speech_token(w.get("word")):
+            continue  # a punctuation-only ASR token is not a word that can be lost
         mid = (w["start_sec"] + w["end_sec"]) / 2.0
         if any(a - 1e-3 <= mid <= b + 1e-3 for a, b in declared):
             continue

@@ -203,9 +203,17 @@ def edited_words(segments: Iterable[Any], shots: Iterable[Any] | None, *, exclud
             if rows is None:
                 out.append({"word": w["word"], "start": w["start_sec"], "end": w["end_sec"], "speaker_id": seg.speaker_id, "master": mid})
                 continue
-            for r in rows:
+            for k, r in enumerate(rows):
                 if r["m_in"] - 1e-3 <= mid <= r["m_out"] + 1e-3:
-                    s = r["t_in"] + max(0.0, w["start_sec"] - r["m_in"])
+                    # A word that starts just before a camera change is heard from its real onset: the
+                    # sound runs on through the cut, so its start maps through the preceding shot when the
+                    # two shots are continuous in source and timeline. Only a real cut (removed material)
+                    # clamps the start to the shot's first frame.
+                    j, t_in, m_in = k, r["t_in"], r["m_in"]
+                    while w["start_sec"] < m_in - 1e-3 and j > 0 and abs(rows[j - 1]["m_out"] - m_in) < 2e-3 and abs(rows[j - 1]["t_out"] - t_in) < 2e-3:
+                        j -= 1
+                        t_in, m_in = rows[j]["t_in"], rows[j]["m_in"]
+                    s = t_in + max(0.0, w["start_sec"] - m_in)
                     e = r["t_in"] + min(r["m_out"], w["end_sec"]) - r["m_in"]
                     out.append({"word": w["word"], "start": round(s, 4), "end": round(max(s + 0.02, min(e, r["t_out"])), 4), "speaker_id": seg.speaker_id, "master": mid})
                     break
@@ -271,7 +279,14 @@ def build_cues(words: list[dict[str, Any]], rules: dict[str, Any], *, names: dic
         if c["end"] - c["start"] < need:
             c["end"] = round(min(max(c["end"], c["start"] + need), max(c["end"], nxt_start), c["start"] + rules["max_duration_sec"]), 4)
         if i and c["start"] < cues[i - 1]["end"] + gap:
-            cues[i - 1]["end"] = round(max(cues[i - 1]["start"] + 0.2, c["start"] - gap), 4)
+            # The earlier cue ends before this one starts; cues never overlap, even when that leaves the
+            # earlier one short (ASR gives crosstalk words zero length, packing a line into ~0.1 s).
+            p = cues[i - 1]
+            end = c["start"] - gap if c["start"] - gap > p["start"] else (p["start"] + c["start"]) / 2.0
+            if end <= p["start"]:  # two cues starting on the same instant
+                c["start"] = round(p["start"] + 0.002, 4)
+                end = p["start"] + 0.001
+            p["end"] = round(end, 4)
     out: list[CaptionCue] = []
     prev_spk = None
     for c in cues:

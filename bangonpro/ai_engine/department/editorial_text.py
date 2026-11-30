@@ -176,9 +176,19 @@ def sentence_starts(segments: Iterable[Any]) -> list[float]:
     return sorted(pts)
 
 
+def is_speech_token(text: Any) -> bool:
+    """A transcript token that is spoken: it holds a letter or digit.
+
+    ASR emits punctuation-only tokens ("-" for a cut-off, a lone "...") with their own timing, usually over
+    the silence next to a word. They are not speech: a cut through one clips nothing, removing one loses
+    nothing, and it must not hold a pause open (V1.8 long-form journey).
+    """
+    return any(ch.isalnum() for ch in str(text or ""))
+
+
 def inside_word(t: float, words: Iterable[dict[str, Any]], guard: float = 0.02) -> dict[str, Any] | None:
     for w in words:
-        if w["start_sec"] + guard < t < w["end_sec"] - guard:
+        if w["start_sec"] + guard < t < w["end_sec"] - guard and is_speech_token(w.get("word")):
             return w
     return None
 
@@ -195,6 +205,7 @@ __all__ = [
     "first_sentence",
     "inside_word",
     "is_question_text",
+    "is_speech_token",
     "is_truncated",
     "last_sentence",
     "norm_token",

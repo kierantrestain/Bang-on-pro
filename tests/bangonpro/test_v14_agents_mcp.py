@@ -193,6 +193,7 @@ def test_stdio_protocol_conventions(job: Any) -> None:
             return json.loads(proc.stdout.readline())
 
         init = send({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "1999-01-01", "clientInfo": {"name": "Claude Code"}}})
+        assert "result" in init, f"first stdout line was not the initialize reply: {init}"
         assert init["result"]["protocolVersion"] == "2025-06-18" and "instructions" in init["result"]
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools = send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]
@@ -433,6 +434,44 @@ def test_unfamiliar_instruction_through_the_executive_cycle_mocked_reasoning(job
     from bangonpro.ai_engine.department import ProductionJob
 
     assert "verified by Quality Control" in ProductionJob(job.dir).doc["last_revision"]["message"]
+
+
+@needs_media
+def test_director_decides_sensible_readings_and_reports_its_choice(job: Any) -> None:
+    """V1.8 autonomy: the planner is told to choose the likely reading and say so; a question it still asks
+    reaches the editor verbatim, with the Director's understanding (not a generic failure)."""
+    from bangonpro.ai_engine.department import ProductionJob
+    from bangonpro.ai_engine.mcp.__main__ import instruct
+    from bangonpro.ai_engine.mcp.reasoning import ScriptedReasoner
+
+    ask = {"understanding": "Two passages mention Netflix; the instruction contradicts the locked opening", "steps": [],
+           "questions": ["Unlock the opening, or move the Netflix line after it?"]}
+    rs = ScriptedReasoner([ask])
+    out = instruct(str(job.dir), "move the bit about Netflix to the start but keep the opening exactly as it is", reasoner=rs)
+    assert out["status"] == "needs_input"
+    assert "choose the one an experienced editor would most likely mean" in rs.prompts[0]
+    last = ProductionJob(job.dir).doc["last_revision"]
+    assert "Unlock the opening" in last["message"] and "could not complete" not in last["message"]
+    assert last["understanding"].startswith("Two passages mention Netflix")
+
+
+@needs_media
+def test_a_failed_step_is_never_reported_as_verified(job: Any) -> None:
+    """V1.8 (T3 on FX3): a move failed, the planner's checks already held before any edit, and the cycle said
+    "verified" with 0 edits. A planned edit that fails now leaves the task needing attention, fed back to the
+    planner, and is never learned."""
+    from bangonpro.ai_engine.department import ProductionJob
+    from bangonpro.ai_engine.mcp.__main__ import instruct
+    from bangonpro.ai_engine.mcp.reasoning import ScriptedReasoner
+
+    bad = {"understanding": "move the section", "agents": ["rough_cut"], "steps": [{"tool": "bop_move_range", "args": {"agent": "rough_cut", "start": 2.0, "end": 6.0, "to": 4.0}}],
+           "expect": [{"check": "duration", "min": 1.0}]}  # true before the edit
+    rs = ScriptedReasoner([bad, dict(bad)])
+    out = instruct(str(job.dir), "move the bit about the business to the start", reasoner=rs)
+    assert out["status"] == "needs_attention", out["status"]
+    assert any(u["code"] == "STEP_FAILED" and "bop_move_range" in u["message"] for u in out["result"]["unresolved"])
+    assert len(rs.prompts) == 2 and "PREVIOUS ATTEMPT" in rs.prompts[1] and "inside the section" in rs.prompts[1]
+    assert "verified" not in ProductionJob(job.dir).doc["last_revision"]["message"]
 
 
 @needs_media

@@ -283,7 +283,10 @@ def linked_partner(v: DraftView, clip: CompiledClip) -> CompiledClip | None:
                  and c.timeline_end_inclusive == clip.timeline_end_inclusive), None)
 
 
-def link_ops(v: DraftView, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
+PICTURE_ONLY_AGENTS = frozenset({"multicam_director", "colourist", "vfx"})
+
+
+def link_ops(v: DraftView, ops: list[dict[str, Any]], *, agent_id: str = "") -> list[dict[str, Any]]:
     """V1.8: picture and its own sound are edited together.
 
     A trim, move, split or delete on a V1/A1 clip whose partner on the other track comes from the same
@@ -292,7 +295,14 @@ def link_ops(v: DraftView, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
     video clips). Picture-only edits over separate dialogue (a camera switch over a recorder) involve
     different files and are untouched. ``params.unlinked: true`` keeps a deliberate split edit (J/L cut).
     Mirrored operations carry ``_linked_from`` so the caller can grant them the original's permission.
+
+    On a multi-camera project, camera-choice agents (multicam director, colourist, VFX) make picture-only
+    changes over continuous dialogue by design, so their edits are not mirrored. On a single-camera project
+    there is no other angle: a picture-only cut there always breaks sync, so every agent's edit is mirrored.
     """
+    cameras = {a.camera_id for a in v.st.media_assets.values() if a.has_video}
+    if agent_id in PICTURE_ONLY_AGENTS and len(cameras) > 1:
+        return [{**op, "params": {k: val for k, val in (op.get("params") or {}).items() if k != "unlinked"}} for op in ops]
     named = {op.get("clip_id") for op in ops if op.get("clip_id")}
     out: list[dict[str, Any]] = []
     for op in ops:
@@ -312,6 +322,8 @@ def link_ops(v: DraftView, ops: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 mp["in_frame"] = mate.in_frame + (int(params["in_frame"]) - clip.in_frame)
             if "out_frame" in params:
                 mp["out_frame"] = mate.out_frame + (int(params["out_frame"]) - clip.out_frame)
+        if op["type"] == "split_clip" and mp.get("new_clip_id"):
+            mp["new_clip_id"] = f"{mp['new_clip_id']}_{mate.track_id.lower()}"  # each track's right half has its own id
         mirrored = {**op, "clip_id": mate.clip_id, "params": mp, "_linked_from": clip.clip_id}
         if "track_id" in mirrored:
             mirrored["track_id"] = mate.track_id
@@ -540,18 +552,24 @@ def _dead_air_defects(v: DraftView, removing_silence: bool) -> list[dict[str, An
             runs.append((start, i))
             start = None
     sev = "error" if removing_silence else "warning"
-    # Pauses the pacing plan kept on purpose (after a question, before a punchline, a reaction beat) are
-    # editorial choices, recorded with their reason; they are reported, not treated as accidental dead air.
-    # Under "cut all the silences" nothing is protected, so this never excuses a pause there.
-    protected = [p for p in ((v.st.metadata.get("rough_cut_decisions") or {}).get("pauses") or []) if p.get("protected")]
+    # Pauses the pacing plan kept on purpose are editorial choices, reported with their reason rather than
+    # treated as accidental dead air: a protected beat (after a question, before a punchline), or a pause
+    # compressed to the conversation's natural length. Only the planned length is excused (plus 0.15 s of
+    # measurement slack): a pause that plays longer than planned is dead air the plan did not intend.
+    # Under "cut all the silences" a pause keeps only ~0.2 s, so a silence over 1 s is never excused there.
+    rd = v.st.metadata.get("rough_cut_decisions") or {}
+    kept_pauses = [p for p in (rd.get("pauses") or []) if p.get("protected") or (rd.get("rules") or {}).get("pause_policy") == "compress"]
 
     def deliberate(t0: float, t1: float, dur: float) -> dict[str, Any] | None:
-        if not protected:
+        if not kept_pauses:
             return None
         m = v.audio_master_at(int(round((t0 + t1) / 2 * v.fps)))
         if m is None:
             return None
-        return next((p for p in protected if float(p["start_sec"]) - 0.05 <= m <= float(p["end_sec"]) + 0.05 and float(p.get("kept_sec", 0.0)) + 0.15 >= dur), None)
+        for p in kept_pauses:
+            if float(p["start_sec"]) - 0.05 <= m <= float(p["end_sec"]) + 0.05 and float(p.get("kept_sec", 0.0)) + 0.15 >= dur:
+                return p
+        return None
 
     for a, b in runs:
         dur = (b - a) * ENERGY_WINDOW_SEC
@@ -559,8 +577,9 @@ def _dead_air_defects(v: DraftView, removing_silence: bool) -> list[dict[str, An
         if a != 0 and dur > SILENCE_ERROR_SEC:
             kept_on_purpose = deliberate(t0, t1, dur)
             if kept_on_purpose is not None:
+                why = "protected" if kept_on_purpose.get("protected") else f"compressed to {float(kept_on_purpose.get('kept_sec', 0)):.2f}s"
                 out.append(_defect("DELIBERATE_PAUSE", "info", "rough_cut", 0.9, round(t0, 3), round(t1, 3),
-                                   f"{dur:.2f}s pause kept on purpose ({str(kept_on_purpose.get('kind', 'pause')).replace('_', ' ')})", "pacing plan + dialogue energy"))
+                                   f"{dur:.2f}s pause kept on purpose ({str(kept_on_purpose.get('kind', 'pause')).replace('_', ' ')}, {why})", "pacing plan + dialogue energy"))
                 continue
         if a == 0 and dur > OPENING_SILENCE_SEC:
             out.append(_defect("OPENING_DEAD_AIR", sev, "rough_cut", 0.95, round(t0, 3), round(t1, 3), f"The edit opens on {dur:.2f}s of silence", "dialogue energy (acoustic)",
@@ -577,8 +596,24 @@ def _caption_drift_defects(v: DraftView) -> list[dict[str, Any]]:
         return []
     from bangonpro.ai_engine.department import editorial_text as et
 
-    words = [(_norm(w.get("word") or w.get("text") or ""), float(w["start_sec"])) for s in v.st.transcript_segments if not getattr(s, "deleted", False) for w in et.segment_words(s)]
-    words = [w for w in words if w[0]]
+    # Captions are timed from the words' measured (acoustic) edges; drift is judged against the same edges,
+    # so this catches timing lost through the edit, not ASR's own ±0.3 s slack (the acceptance harness
+    # checks the edges themselves against an independent transcription).
+    try:
+        from bangonpro.ai_engine.department.editorial_pacing import acoustic_word_map
+
+        amap = acoustic_word_map(v.st) if v.st.media_assets else {}
+    except (OSError, RuntimeError, ValueError):
+        amap = {}
+    words = []
+    for s in v.st.transcript_segments:
+        if getattr(s, "deleted", False):
+            continue
+        for w in et.segment_words(s):
+            text = _norm(w.get("word") or w.get("text") or "")
+            if text:
+                key = (float(w["start_sec"]), float(w["end_sec"]))
+                words.append((text, float(amap.get(key, key)[0])))
     out: list[dict[str, Any]] = []
     for cap in v.c.captions:
         first = next((_norm(t) for t in str(cap.get("text", "")).split() if _norm(t)), "")
@@ -706,6 +741,67 @@ def remove_range_ops(v: DraftView, start_sec: float, end_sec: float) -> list[dic
             ops.append({"type": "update_caption", "clip_id": cap["caption_id"], "frame_range": {"in_frame": cap["in_frame"] - d, "out_frame": cap["out_frame"] - d}})
         else:
             ops.append({"type": "delete_caption", "clip_id": cap["caption_id"]})
+    return ops
+
+
+def move_range_ops(v: DraftView, start_sec: float, end_sec: float, to_sec: float) -> list[dict[str, Any]]:
+    """Move the programme section [start, end) to ``to`` on every track (a ripple move, nothing removed).
+
+    ``to`` is a timeline time outside the section, measured on the programme before the move: 0 opens the
+    edit with the section, the programme's end closes on it. Picture, dialogue, graphics and captions move
+    together; the material in between closes up or makes room. Clips are split at the three boundaries,
+    parked past the end of the programme, then placed in the new order, so no step overlaps another clip.
+    """
+    f0, f1, ft = v.f(start_sec), v.f(end_sec), v.f(to_sec)
+    d = f1 - f0
+    if d < 1:
+        raise ValueError("The range is empty")
+    if f0 < ft < f1:
+        raise ValueError("The destination is inside the section being moved")
+    if ft in (f0, f1):
+        raise ValueError("The section is already there")
+    lo = min(f0, ft)
+    if any(t.timeline_end_inclusive + 1 > lo for t in v.c.v1b_clips):
+        raise ValueError("Remove the dissolves after this point first (they would need re-timing)")
+
+    def shift(x: int) -> int:  # how far material that starts at frame x moves
+        if ft < f0:
+            return d if ft <= x < f0 else (ft - f0 if f0 <= x < f1 else 0)
+        return -d if f1 <= x < ft else (ft - f1 if f0 <= x < f1 else 0)
+
+    tracks = v.c.track_lists()
+    end_all = max((c.timeline_end_inclusive + 1 for tid in ("V1", "A1", "V2", "A2") for c in tracks[tid]), default=0)
+    park = end_all + d + abs(ft - f0) + 1000
+    used: set[str] = set()
+    ops: list[dict[str, Any]] = []
+    pieces: list[tuple[str, int]] = []  # (clip id, start frame) of every piece that moves
+    for tid in ("V1", "A1", "V2", "A2"):
+        for c in sorted(tracks[tid], key=lambda c: c.timeline_start):
+            a, b = c.timeline_start, c.timeline_end_inclusive + 1
+            cur, cur_a = c.clip_id, a
+            for cut in sorted({f0, f1, ft}):
+                if cur_a < cut < b:
+                    right = _uid(v, f"{c.clip_id}_m{cut}")
+                    while right in used:
+                        right += "_"
+                    used.add(right)
+                    ops.append({"type": "split_clip", "clip_id": cur, "params": {"split_frame": cut, "new_clip_id": right}})
+                    if shift(cur_a):
+                        pieces.append((cur, cur_a))
+                    cur, cur_a = right, cut
+            if shift(cur_a):
+                pieces.append((cur, cur_a))
+    ops += [{"type": "move_clip", "clip_id": cid, "params": {"timeline_start": park + x + shift(x)}} for cid, x in pieces]
+    ops += [{"type": "move_clip", "clip_id": cid, "params": {"timeline_start": x + shift(x)}} for cid, x in pieces]
+    for cap in v.c.captions:
+        a, b = cap["in_frame"], cap["out_frame"] + 1
+        k = shift(a)
+        if not k:
+            if a < lo < b:  # ends where moved material now plays: it stops at the boundary
+                ops.append({"type": "update_caption", "clip_id": cap["caption_id"], "frame_range": {"in_frame": a, "out_frame": lo - 1}})
+            continue
+        region_end = f0 if ft <= a < f0 else (f1 if f0 <= a < f1 else ft)  # a caption stays inside the region it starts in
+        ops.append({"type": "update_caption", "clip_id": cap["caption_id"], "frame_range": {"in_frame": a + k, "out_frame": min(b, region_end) + k - 1}})
     return ops
 
 

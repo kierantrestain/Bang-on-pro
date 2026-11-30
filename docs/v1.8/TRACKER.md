@@ -44,7 +44,9 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T1 captions variant ("…and add captions") | **FAIL T1.7 only** (every other check passes): captions now follow measured word edges; most cues are within 5 frames, the worst is 18 frames (limit 2) | `docs/evidence/v1.8/phase1/T1b-captions/result.md` |
 | T5 QC seeded faults | **PASS** (synthetic media, real compiled timeline) | `tests/bangonpro/test_v18_phase1_gates.py::test_t5_*` |
 | T4 apply / rollback | **Partial**: export removed from approved batches (C++); atomic rollback not yet re-engineered or GUI-tested | — |
-| T2, T3, T6–T15 | Not started | — |
+| T3 free-form requests | **Started**: one request on FX3 ("move the bit about Netflix to the start") carried out by the Director and checked independently; the full T3 set is not yet run | `docs/evidence/v1.8/phase2/T3/move-netflix-to-start.md` |
+| V1.7 long-form journey (10 min, 3 cameras) | **PASS on macOS** at checkpoint 2 (it failed on the v1.7 baseline on macOS too: dead air in 13 places) | `tests/bangonpro/run_v17_longform.py` (CI runs it on Linux) |
+| T2, T6–T15 | Not started | — |
 
 T1 passes in the headless department pipeline. It still has to be confirmed **in the running app**
 (the live bridge applies the same batches); that needs a built binary — see "Open items".
@@ -75,7 +77,9 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   correction loop (Phase 2) should fix them before they are promoted to blocking.
 - **Dead air** blocks only when the job asked to remove silence (a first cut that keeps the conversation
   natural reports it as a warning). A pause the pacing plan kept on purpose (after a question, before a
-  punchline) is reported as `DELIBERATE_PAUSE`; under "cut all the silences" nothing is protected.
+  punchline, or compressed to the format's natural pause length) is reported as `DELIBERATE_PAUSE` only
+  while it plays no longer than planned (+0.15 s measurement slack); under "cut all the silences" nothing
+  is protected.
 - **Loudness** is measured with EBU R128 on the assembled dialogue through the audio engineer's own chain,
   against the target that chain normalised to; it is an error only when the job included audio finishing.
 - **Duration** is checked only while the programme is still the rough cut's (`planned_program_clips`).
@@ -117,24 +121,76 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
 6. **Retakes**: the FX3 clip opens with a flubbed first take and a 6.6 s pause before the retake; T1 keeps
    both takes (silence removal only). Retake/repetition removal belongs to the Rough Cut skills (Phases 2–4)
    and is required by T2.
-7. **Caption timing (T1.7)**: cues follow `refined_words`, but a few still start up to 18 frames off the
-   word's sound (ASR places some word boundaries wrongly, e.g. "means. / YouTube" at 47.3 s on FX3). Next:
-   forced alignment of the cue's first word against the audio (or a CTC aligner from the bundled models),
-   then re-run `run_acceptance t1 --brief "cut all the silences and add captions"`.
+7. **Caption timing (T1.7)**: re-run at checkpoint 2, per cue: 10 of 16 matched cues within ±2 frames,
+   5 start 2–5 frames (40–80 ms) before the word, 1 is 18 frames late, 1 unmatched (the retake). The
+   18-frame cue ("you can explain…", source 76.0 s) is a word boundary inside continuous speech: the sound
+   runs unbroken through "formats, you can", so energy cannot place it, and the two Whisper passes disagree
+   (pipeline "you" at 76.29 s lasting 20 ms; harness "you" at 75.98 s). Meeting ±2 frames needs forced
+   alignment (a CTC aligner such as wav2vec2 run with the bundled onnxruntime); no aligner model is
+   installed, and adding one means downloading a model, which needs the owner's approval.
 8. **Phase 2** onwards: unify the Director around `mcp/execution.py`; replace the 8-pattern gate.
 
-## Checkpoint 2 (in progress, not full-suite verified)
+## Checkpoint 2
 
-- **CI on checkpoint 1** (`bc5cf98e5`): the Linux C++ build and CTest pass (the bridge changes compile);
-  Python suite 259 passed, 1 failed (`test_v14_agents_mcp.py::test_stdio_protocol_conventions`, KeyError
-  'result' on initialize, Linux only, passes on macOS; not yet diagnosed). The long-form journey ended
-  `completed_with_errors` (a blocking QC defect in the 10-minute 3-camera show; run
-  `tests/bangonpro/run_v17_longform.py` and read `qc_blocked` in the job to see which). macOS build cancelled.
+- **CI on checkpoint 1** (`bc5cf98e5`): the Linux C++ build and CTest pass (the bridge changes compile).
+  Python suite: 1 failure, `test_v14_agents_mcp.py::test_stdio_protocol_conventions` (KeyError 'result'
+  on initialize, Linux only, passes on macOS). The test now prints the line it received instead of the
+  initialize reply, so the next Linux run names the cause. The long-form journey ended `completed_with_errors`.
+- **WIP commit `f5950ee42`** broke 8 tests on CI (pushed without the full suite): partial execution of
+  revisions, and `link_ops` mirroring a camera switch onto the dialogue with a duplicate split id. Both
+  are fixed here (below).
 - **Linked edits** (defect 2): `draft_qc.link_ops` mirrors trims/moves/splits/deletes onto a clip's own
   sound or picture (same source, same span) in `Workspace.apply`; `params.unlinked: true` keeps a J/L cut.
-- **Phase 2 start** (defect 5): `revisions.py` reads requests clause by clause; new deterministic fast
-  paths ("cut all the silences", "remove the dead air", "make it tighter"); understood clauses run, the
-  rest are reported as "Not done yet" (`not_done`); a qualifying clause ("but leave…", "except…") stops
-  partial execution and goes to the reasoning fallback; suggestions fit the footage.
-- **Next**: full suite; diagnose the two CI failures; route `not_done` clauses to `reasoning_fallback`
-  from the CLI `revise`; T3 on FX3; caption alignment (T1.7); rollback (T4).
+  On a multi-camera project, picture-only agents (`multicam_director`, `colourist`, `vfx`) are never
+  mirrored onto the dialogue; a mirrored split gets its own new clip id.
+- **Revisions** (defect 5, Phase 2 start): `revisions.py` checks every clause; deterministic fast paths
+  for "cut all the silences", "remove the dead air", "make it tighter/punchier" (whole or a selected part),
+  "make N vertical shorts". **An instruction with any part the rules do not understand is not partly
+  executed**: the whole instruction goes to the Director (`mcp/__main__.reasoning_fallback`, the MCP
+  execution cycle with the authorised reasoning provider; a validated learned skill first). The CLI
+  `revise` and `instruct` already route there; `test_unknown_part_defers_the_entire_instruction` holds the rule.
+- **Long-form journey (macOS) fixes**, found by tracing each `qc_blocked` defect to its cause:
+  - *Residual dead air 1.2–1.3 s at turn changes*: Whisper emits a "-" token over the silence after a
+    cut-off question ("And how do you -"), which held the pause open by ~0.5 s before the planned 0.7 s
+    turn pause. Tokens with no letters or digits are not speech (`editorial_text.is_speech_token`):
+    `refined_words` collapses them onto the word they touch (same speaker first), and the cut-safety
+    checks (`CUT_INSIDE_WORD`, words lost) ignore them. Pause candidates come from acoustic word gaps for
+    every policy. The same 13 gaps were left by the v1.7 baseline on macOS (`78f4f7133`, run today:
+    "dead air left in 13 places"), so this is a pre-existing bug that V1.8 QC now blocks on.
+  - *Pause misclassified*: gap edges are acoustic, segment edges are ASR (early starts, late ends); the
+    50 ms edge match skipped the bounding segment and called a pause inside one host turn a turn change to
+    the guest. `SegmentIndex.neighbours` now takes the segment that started before the gap and the one
+    that ends after it; a gap inside one segment is a beat or dead air.
+  - *Caption drift +0.17 s after camera switches*: a word that starts just before a camera change was
+    clamped to the shot's first frame although its sound plays through the cut. `edited_words` maps the
+    start through the preceding shot when the two are continuous in source and timeline.
+  - *Overlapping caption cues*: in crosstalk Whisper gives a line's words zero length, packing a cue into
+    ~0.1 s; the cue builder then stretched it to a 0.2 s minimum over the next cue. Cues never overlap now;
+    the minimum duration gives way first.
+  - *Memory*: "RSS grew by more than 512 MB across a revision" also fails on the v1.7 baseline on macOS;
+    not investigated yet (CI on Linux grows ~10 MB).
+  - Scripted reflective pauses still score 0.5 s kept against 0.7 s in the runner's report on macOS (not a
+    failure condition): the macOS TTS fill stops ~0.35 s before the scripted speech end, so the 0.85 s the
+    pacing keeps only partly overlaps the scripted window.
+  - The runner now prints the job's `qc_blocked` codes in its failure lines and diagnostics.
+- **Director (T3 start)**, from the first free-form request on FX3 (evidence: `docs/evidence/v1.8/phase2/T3/`):
+  - *Autonomy*: the planner chooses the reading an experienced editor would most likely mean, carries it out
+    and states the alternative in its understanding (shown to the editor in `last_revision.understanding`);
+    it asks only when no reading is safe, and a question reaches the editor verbatim.
+  - *No false success*: a planned edit that fails makes the task `needs_attention` (`STEP_FAILED`), goes back
+    to the planner as feedback, and is never learned. Before this, a failed move whose checks held anyway
+    was reported "verified" with 0 edits.
+  - *New tool* `bop_move_range` (ripple move of a section on every track, `draft_qc.move_range_ops`) and
+    *new check* `words_at` (what is heard over a timeline range); every check must prove the change.
+  - Open: the Director does not yet tidy lead-ins a move leaves behind ("Let me say that again…").
+- **Test isolation (found at this checkpoint)**: the suite read the developer's real
+  `~/.config/bangonpro`. With Codex authorised on the test Mac, every brief the rules could not settle went
+  to the real subscription: 389 calls, about 1.19 million tokens over one day of local test runs
+  (`reasoning_ledger.jsonl`), and the answers made results vary (the brief "Legacy" came back as a profile
+  name and failed `test_project_isolation_in_jobs_history_and_queue`). `tests/bangonpro/conftest.py` now
+  points `BANGONPRO_CONFIG_DIR` and `BANGONPRO_PREFS_DIR` at temp folders for the whole session. CI never
+  showed it (no provider installed).
+- **Verification at this checkpoint (macOS, bundled Python)**: full suite (see the commit); FX3 T1 PASS
+  (unchanged figures); FX3 T1b fails only T1.7 (unchanged, diagnosed above); long-form journey PASS.
+- **Next**: the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
+  model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).

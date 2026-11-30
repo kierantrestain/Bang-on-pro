@@ -78,6 +78,15 @@ def evaluate_expect(v: DraftView, e: dict[str, Any]) -> dict[str, Any]:
             detail = f"{len(v.c.transitions)} transitions"
         elif chk == "caption_contains":
             ok = any(str(e["text"]).lower() in str(c.get("text", "")).lower() for c in v.c.captions)
+        elif chk == "words_at":
+            # V1.8: what is actually heard over [start, end) on the edited timeline (the dialogue track mapped
+            # back to the transcript), so a move or cut is verified by its content, not by a check that held
+            # before the edit. Compared on letters and digits only ("15.8%" matches "15 .8 %").
+            heard = _words_heard(v, float(e["start"]), float(e["end"]))
+            def norm(x: str) -> str:
+                return "".join(ch for ch in x.lower() if ch.isalnum())
+            ok = bool(norm(str(e["text"]))) and norm(str(e["text"])) in norm(heard)
+            detail = f"heard: '{heard[:120]}'"
         elif chk == "duration":
             d = v.end_frame / v.fps
             ok = (e.get("min") is None or d >= float(e["min"]) - 0.05) and (e.get("max") is None or d <= float(e["max"]) + 0.05)
@@ -91,9 +100,28 @@ def evaluate_expect(v: DraftView, e: dict[str, Any]) -> dict[str, Any]:
     return {**e, "ok": bool(ok), "detail": detail}
 
 
+def _words_heard(v: DraftView, start: float, end: float) -> str:
+    """Transcript words whose middle plays on the dialogue track within [start, end) of the timeline, in order."""
+    from bangonpro.ai_engine.department import editorial_text as et
+
+    f0, f1 = v.f(start), v.f(end)
+    spans = []  # (timeline frame of the portion, master start, master end)
+    for c in sorted(v.c.a1_clips, key=lambda c: c.timeline_start):
+        a, b = max(f0, c.timeline_start), min(f1, c.timeline_end_inclusive + 1)
+        if b > a:
+            m0, m1 = v._master_of(c, a), v._master_of(c, b - 1)
+            if m0 is not None and m1 is not None:
+                spans.append((a, m0, m1 + 1.0 / v.fps))
+    words = [(w["word"], (w["start_sec"] + w["end_sec"]) / 2.0) for s in v.st.transcript_segments if not getattr(s, "deleted", False) for w in et.segment_words(s)]
+    out = []
+    for _, m0, m1 in spans:
+        out += [w for w, mid in sorted(words, key=lambda x: x[1]) if m0 <= mid < m1]
+    return " ".join(out)
+
+
 CHECK_KEYS = {"camera_at": ({"time", "camera"}, set()), "camera_share": ({"start", "end", "camera"}, {"min"}), "has_clip": ({"start", "end"}, {"track", "media_ref"}),
               "title_at": ({"time"}, {"text"}), "effect_at": ({"time", "effect"}, {"track"}), "transition_at": ({"time"}, set()), "caption_contains": ({"text"}, set()),
-              "duration": (set(), {"min", "max"}), "no_defect": ({"code"}, set())}
+              "duration": (set(), {"min", "max"}), "no_defect": ({"code"}, set()), "words_at": ({"start", "end", "text"}, set())}
 
 
 def check_problem(e: Any) -> str | None:
@@ -213,7 +241,8 @@ def _set_task(ws: Any, tid: str, upd: dict[str, Any]) -> None:
         ws.layer.save()
 
 
-def complete_task(bt: Any, tid: str, *, auto_correct: bool = True, extra_expect: list[dict[str, Any]] | None = None, capture: bool = True) -> dict[str, Any]:
+def complete_task(bt: Any, tid: str, *, auto_correct: bool = True, extra_expect: list[dict[str, Any]] | None = None, capture: bool = True,
+                  step_failures: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     ws = bt.ws
     ws.release_leases(tid)
     task = ws.layer.doc["tasks"][tid]
@@ -264,7 +293,14 @@ def complete_task(bt: Any, tid: str, *, auto_correct: bool = True, extra_expect:
     unresolved = [{"agent": d["agent"], "code": d["code"], "message": f"{d['message']} ({d['start']:.1f}s)", "confidence": d["confidence"]}
                   for d in defects if _key(d) not in baseline and d["confidence"] >= HIGH_CONFIDENCE]
     failed_checks = [c for c in checks if not c["ok"]]
-    status = "verified" if not failed_checks and not unresolved and (expect or task.get("edits", 0) > 0) else "needs_attention"
+    # V1.8: a planned edit that failed means the instruction was not carried out, whatever the checks say
+    # (a check can be true before any edit; reporting "verified" with nothing changed is the failure the
+    # editor reported: "it didn't even complete what I told it to do").
+    failed_steps = [{"agent": str(f.get("agent") or "executive"), "code": "STEP_FAILED",
+                     "message": f"{f.get('tool')} failed: {str((f.get('error') or {}).get('message') if isinstance(f.get('error'), dict) else f.get('error'))[:240]}"}
+                    for f in step_failures or []]
+    status = "verified" if not failed_checks and not unresolved and not failed_steps and (expect or task.get("edits", 0) > 0) else "needs_attention"
+    unresolved += failed_steps
     unresolved += [{"agent": "executive", "code": "CHECK_FAILED", "message": f"{c.get('check')} not met ({c.get('detail')})"} for c in failed_checks]
     result = {"task_id": tid, "status": status, "checks": checks, "superseded_checks": task.get("superseded_checks") or [], "corrections": corrections, "unresolved": unresolved, "revision": ws.revision,
               "edits": task.get("edits", 0), "project": str(ws.project_path())}
@@ -317,10 +353,10 @@ def learning_line(intel: Any) -> str:
 
 # ---------------------------------------------------------------------- in-process cycle
 PLAN_FORMAT = (
-    'Answer with JSON only: {"understanding": "...", "agents": [agent ids], "steps": [{"tool": "bop_switch_camera|bop_remove_range|bop_place_asset|bop_add_title|bop_edit|bop_lock",'
+    'Answer with JSON only: {"understanding": "...", "agents": [agent ids], "steps": [{"tool": "bop_switch_camera|bop_remove_range|bop_move_range|bop_place_asset|bop_add_title|bop_edit|bop_lock",'
     ' "args": {...without expected_revision}}], "expect": [checks, each exactly one of: {"check":"camera_at","time","camera"} {"check":"camera_share","start","end","camera","min"?}'
     ' {"check":"has_clip","start","end","track"?,"media_ref"?} {"check":"title_at","time","text"?} {"check":"effect_at","time","effect","track"?} {"check":"transition_at","time"}'
-    ' {"check":"caption_contains","text"} {"check":"duration","min"?,"max"?} {"check":"no_defect","code"}; other keys are rejected],'
+    ' {"check":"caption_contains","text"} {"check":"words_at","start","end","text"} {"check":"duration","min"?,"max"?} {"check":"no_defect","code"}; other keys are rejected],'
     ' "questions": []}. Each step args must include "agent" (the production agent that owns the change). Use only cameras, clip ids and times from the context.'
     ' After feedback you may add "drop_checks": [indices of failed checks] with "drop_reason" when a check was wrong; dropped checks are reported to the editor.'
 )
@@ -329,10 +365,16 @@ PLAN_FORMAT = (
 def build_prompt(instruction: str, pack: dict[str, Any], tools_guide: dict[str, Any], feedback: dict[str, Any] | None = None, progress: list[dict[str, Any]] | None = None) -> str:
     parts = [
         "You are the Executive Editing Agent of Bang On Pro's production department (YouTube podcasts, gameshows, sports, news, interviews, Shorts).",
-        "Turn the editor's instruction into a short plan of editing tool calls for the specialist agents. Times are timeline seconds. Cover every requirement in the instruction or return questions with no steps.",
+        "Turn the editor's instruction into a short plan of editing tool calls for the specialist agents. Times are timeline seconds. Cover every requirement in the instruction.",
+        # V1.8 autonomy: decide like a senior editor; every edit is verified and can be undone, so a sensible reading is carried out, not asked about.
+        ("When the instruction has more than one reasonable reading, choose the one an experienced editor would most likely mean, carry it out, and state the choice and the main"
+         " alternative in \"understanding\" (the editor sees it and can undo). Return questions with no steps only when no reading is safe: the instruction contradicts itself,"
+         " names something that is not in the project, or would remove most of the programme."),
+        ("Every check must prove the requested change on the edited draft (it must not already hold before the edit). When speech moves or is cut, check what is heard"
+         " with words_at (for example the first words now heard at 0-5 s)."),
         f"INSTRUCTION: {instruction}",
         "PROJECT: " + json.dumps(pack, separators=(",", ":"), default=str),
-        "TOOLS: " + json.dumps({"bop_switch_camera": "{agent, start, end, camera, reason}", "bop_remove_range": "{agent, start, end}",
+        "TOOLS: " + json.dumps({"bop_switch_camera": "{agent, start, end, camera, reason}", "bop_remove_range": "{agent, start, end}", "bop_move_range": "{agent, start, end, to} (ripple move of a section; to = 0 opens with it)",
                                 "bop_place_asset": "{agent, file|media_ref, start, duration, position, fade}", "bop_add_title": "{agent, text, subtitle, start, duration}",
                                 "bop_edit": "{agent, ops:[{type, clip_id, track, start, source_in, source_out, at, params}]}", "bop_lock": "{start, end}", "ops": tools_guide.get("ops")},
                                separators=(",", ":")),
@@ -347,7 +389,7 @@ def build_prompt(instruction: str, pack: dict[str, Any], tools_guide: dict[str, 
     return "\n".join(parts)
 
 
-PLAN_TOOLS = ("bop_switch_camera", "bop_remove_range", "bop_place_asset", "bop_add_title", "bop_edit", "bop_lock")
+PLAN_TOOLS = ("bop_switch_camera", "bop_remove_range", "bop_move_range", "bop_place_asset", "bop_add_title", "bop_edit", "bop_lock")
 _STOPPED = ("blocked", "interrupted")
 
 
@@ -505,6 +547,7 @@ def run_cycle(bt: Any, instruction: str, reasoner: Any, *, ctx: CallContext | No
                 name, sargs = step.get("tool"), dict(step.get("args") or {})
                 if name not in PLAN_TOOLS:
                     trace.append({"phase": "execute", "tool": name, "error": "tool not allowed in a plan"})
+                    cyc.setdefault("step_errors", []).append({"round": cyc["round"], "step": i, "tool": name, "agent": sargs.get("agent"), "error": "tool not allowed in a plan"})
                     cyc["done_steps"].append(i)
                     continue
                 sargs.pop("expected_revision", None)
@@ -526,12 +569,14 @@ def run_cycle(bt: Any, instruction: str, reasoner: Any, *, ctx: CallContext | No
                 if out.get("ok"):
                     cyc["progress"].append({"round": cyc["round"], "tool": name, "agent": sargs.get("agent"), "entry": out.get("entry_id"),
                                             **{k: sargs[k] for k in ("start", "end", "camera", "text", "duration") if k in sargs}})
+                else:
+                    cyc.setdefault("step_errors", []).append({"round": cyc["round"], "step": i, "tool": name, "agent": sargs.get("agent"), "error": out.get("error")})
                 _checkpoint(ws, tid, cyc)
                 trace.append({"phase": "execute", "tool": name, "agent": sargs.get("agent"), **out, **({"strategy": applied} if applied else {})})
             cyc["phase"] = "verify"
             _checkpoint(ws, tid, cyc)
         if cyc["phase"] == "verify":
-            result = complete_task(bt, tid, capture=False)
+            result = complete_task(bt, tid, capture=False, step_failures=[e for e in cyc.get("step_errors") or [] if e.get("round") == cyc["round"]])
             all_corrections += result["corrections"]
             result["corrections"] = list(all_corrections)
             cyc["corrections"] = all_corrections

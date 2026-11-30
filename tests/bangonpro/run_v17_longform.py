@@ -489,7 +489,8 @@ def main(argv: list[str] | None = None) -> int:
     result["production"] = {"status": doc["status"], "wall_sec": production_sec, "processing_elapsed_sec": doc.get("processing_elapsed_sec"),
                             "agents": {k: {f: v.get(f) for f in ("status", "neural_inference", "duration_sec", "fallback_reason")} for k, v in doc["agents"].items()}}
     if doc["status"] not in ("draft_ready", "completed"):
-        failures.append(f"production ended {doc['status']}")
+        blocked = doc.get("qc_blocked") or {}
+        failures.append(f"production ended {doc['status']}" + (f" (QC blocked: {blocked.get('codes')})" if blocked else ""))
     min_shot = float(job._latest_state().profile.get("min_shot_duration_sec", 2.0))
     ev = bc.evaluate(job.dir, gt, path_roles, min_shot, PROFILE)
     result["editorial"] = ev
@@ -527,7 +528,9 @@ def main(argv: list[str] | None = None) -> int:
                 if float(x["end_sec"]) > a0 and float(x["start_sec"]) < b0]
         why.append({"span": d["span"], "remaining_sec": d["remaining_sec"], "transcript": segs_in, "nonspeech_activity": acts})
     result["diagnostics"] = {"qc_errors_by_code": codes, "qc_error_samples": [i.get("message") for i in qc_err[:5]], "sync_segments": segs,
-                             "sync_offsets_sec": sr.get("offsets_sec"), "dead_air_left": why}
+                             "sync_offsets_sec": sr.get("offsets_sec"), "dead_air_left": why,
+                             # V1.8: blocking defects Quality Control found on the compiled draft (the job's own record)
+                             "qc_blocked": {"codes": (doc.get("qc_blocked") or {}).get("codes"), "items": ((doc.get("qc_blocked") or {}).get("items") or [])[:8]}}
     if segs:
         failures.append(f"false sync segments (no recording interruption in the footage): {segs}")
 
@@ -586,7 +589,8 @@ def main(argv: list[str] | None = None) -> int:
                           "undo_status": undo.get("status") if isinstance(undo, dict) else None, "undo_restored_exactly": restored,
                           "editorial_after_undo_fixes": ev_rev["corrective_fixes_needed"] if ev_rev else None}
     if rec.get("status") != "draft_ready" or not outside_same:
-        failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}")
+        blocked_rev = (job.doc.get("qc_blocked") or {}).get("codes") if rec.get("status") == "completed_with_errors" else None
+        failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}" + (f" (QC blocked: {blocked_rev})" if blocked_rev else ""))
     if sync_rev["missing_or_misplaced"] or sync_rev["unexpected_flashes"] or sync_rev["max_av_offset_ms"] > AV_TOLERANCE_MS:
         failures.append(f"post-revision export A/V sync failed: { {k: v for k, v in sync_rev.items() if k != 'detail'} }")
     if not restored:

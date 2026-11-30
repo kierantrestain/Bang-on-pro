@@ -1337,12 +1337,8 @@ class ProductionJob:
         st = self.state or self._latest_state()
         rec.update({"status": doc["status"], "processing_sec": round(time.perf_counter() - t0, 3), "snapshot": str(snap),
                     "rerun_from": plan["start_agent"], "kept_from_previous": st.metadata.get("revision_scope_applied")})
-        if plan.get("unsupported_clauses"):
-            # V1.8: never drop part of a request silently
-            rec["not_done"] = list(plan["unsupported_clauses"])
-            rec["message"] = "Done: " + "; ".join(plan["actions"]) + ". Not done yet: " + "; ".join(f"'{c}'" for c in plan["unsupported_clauses"])
         self.doc["revisions"].append(rec)
-        self.doc["last_revision"] = {k: rec[k] for k in ("revision", "instruction", "status", "message", "not_done") if k in rec}
+        self.doc["last_revision"] = {k: rec[k] for k in ("revision", "instruction", "status", "message") if k in rec}
         self._event("executive", "revision_completed", {"revision": rec["revision"], "status": doc["status"]})
         self._save(force=True)
         return rec

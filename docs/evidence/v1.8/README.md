@@ -2,6 +2,8 @@
 
 Each folder holds `result.md` (readable table) and `result.json` (machine-readable) written by
 `tests/bangonpro/acceptance/run_acceptance.py`. `baseline/` is the V1.7 code; `phase1/` is this branch.
+`phase2/T3/` records free-form requests carried out by the Director, each checked against the emitted
+timeline (what is heard where, gaps, picture = sound, length) rather than the Director's own report.
 
 ## How a result is judged
 

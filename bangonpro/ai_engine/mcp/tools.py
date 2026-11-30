@@ -20,6 +20,7 @@ from bangonpro.ai_engine.department.agent_roles import ROLES, permission_violati
 from bangonpro.ai_engine.department.draft_qc import (
     DraftView,
     check_draft,
+    move_range_ops,
     place_asset_ops,
     remove_range_ops,
     switch_camera_ops,
@@ -40,7 +41,7 @@ INSTRUCTIONS = (
     "Bang On Pro is a video editor with a production department of 14 specialist agents. You do the editing work as those agents. "
     "Times are timeline seconds. Start with bop_status and bop_project; bop_transcript, bop_search and bop_media tell you what is in the footage; "
     "bop_frames shows you source or rendered frames as a contact sheet (notes you leave are returned next time, so look again only for a new moment). "
-    "Edit with bop_switch_camera, bop_remove_range, bop_place_asset, bop_add_title or bop_edit (native operations, see bop_ops), always as the agent "
+    "Edit with bop_switch_camera, bop_remove_range, bop_move_range, bop_place_asset, bop_add_title or bop_edit (native operations, see bop_ops), always as the agent "
     "that owns the change (bop_agents) and with the revision you inspected. For a creative brief: bop_task begin (with checks that prove it is done), "
     "edit, then bop_task complete: QC verifies the actual draft and corrects high-confidence defects. bop_history undoes. Nothing is published; "
     "the editor reviews the draft in Bang On Pro."
@@ -48,7 +49,7 @@ INSTRUCTIONS = (
 
 _ACTIVITY = {"bop_status": "checking the project", "bop_project": "reading the timeline", "bop_media": "going through the media", "bop_transcript": "reading what is said",
              "bop_search": "searching the footage", "bop_frames": "looking at frames", "bop_audio": "measuring the sound", "bop_qc": "checking the cut",
-             "bop_edit": "editing", "bop_switch_camera": "switching cameras", "bop_remove_range": "cutting", "bop_place_asset": "placing an asset",
+             "bop_edit": "editing", "bop_switch_camera": "switching cameras", "bop_remove_range": "cutting", "bop_move_range": "moving a section", "bop_place_asset": "placing an asset",
              "bop_add_title": "adding a title", "bop_history": "undoing", "bop_run_agent": "running an agent", "bop_revise": "revising", "bop_task": "working on a task",
              "bop_preview": "rendering a preview", "bop_vertical": "making a vertical clip", "bop_lock": "protecting a range", "bop_agents": "reading agent briefs", "bop_ops": "reading the tool guide"}
 
@@ -83,7 +84,8 @@ OP_GUIDE = {
     "transform_rect": "qtblend 'rect' is 'x y w h opacity' in output pixels, e.g. '1280 40 600 338 1' (top right PiP on 1920x1080); keyframe it with set_keyframe property 'rect'.",
     "colour_effects": "lift_gamma_gain (lift_r/g/b, gamma_r/g/b, gain_r/g/b), avfilter.eq (av.brightness, av.contrast, av.saturation), avfilter.lut3d (av.file)",
     "compound": {"bop_switch_camera": "picture to another camera over a range at the same moment, dialogue untouched (reactions, wides)",
-                 "bop_remove_range": "cut a range from every track and close the gap", "bop_place_asset": "B-roll / still graphic on V2 with position and fades",
+                 "bop_remove_range": "cut a range from every track and close the gap", "bop_move_range": "move a section to another point (ripple), all tracks together",
+                 "bop_place_asset": "B-roll / still graphic on V2 with position and fades",
                  "bop_add_title": "lower third or title card from the native template"},
 }
 
@@ -208,6 +210,12 @@ class BopTools:
             except ValueError as exc:
                 raise ToolError("INVALID_OPERATION", str(exc)) from exc
             return ops, args.get("agent", "rough_cut"), f"Remove {args['start']}-{args['end']}s and close the gap"
+        if name == "bop_move_range":
+            try:
+                ops = move_range_ops(v, float(args["start"]), float(args["end"]), float(args["to"]))
+            except ValueError as exc:
+                raise ToolError("INVALID_OPERATION", str(exc)) from exc
+            return ops, args.get("agent", "rough_cut"), f"Move {args['start']}-{args['end']}s to {args['to']}s"
         if name == "bop_place_asset":
             file_path = str(self.ws.path_allowed(args["file"])) if args.get("file") else None
             media_ref = args.get("media_ref") or ("asset_" + Path(file_path).stem.replace(" ", "_").lower()[:24] if file_path else None)
@@ -457,6 +465,9 @@ class BopTools:
     def remove_range(self, args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         return self._compound("bop_remove_range", args)
 
+    def move_range(self, args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+        return self._compound("bop_move_range", args)
+
     def place_asset(self, args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         return self._compound("bop_place_asset", args)
 
@@ -668,6 +679,11 @@ class BopTools:
             Tool("bop_remove_range", "Remove range", "Cut [start, end) out of every track and close the gap; captions after it move up.",
                  {"required": ["expected_revision", "start", "end"], "properties": {"agent": T_AGENT, "expected_revision": T_REV, **rng, "task_id": T_TASK, "dry_run": {"type": "boolean"}}},
                  self.remove_range, destructive=True),
+            Tool("bop_move_range", "Move a section", "Move the programme section [start, end) to 'to' (a timeline time outside it, measured before the move; 0 = open with it) "
+                 "on every track: picture, dialogue, graphics and captions move together and the rest closes up or makes room. Nothing is removed.",
+                 {"required": ["expected_revision", "start", "end", "to"], "properties": {"agent": T_AGENT, "expected_revision": T_REV, **rng, "to": T_NUM, "task_id": T_TASK,
+                                                                                           "dry_run": {"type": "boolean"}}},
+                 self.move_range),
             Tool("bop_place_asset", "Place B-roll or graphic", "Place a supplied video or image on V2 at start for duration; position: full, top_right, top_left, bottom_right, bottom_left, center or 'x y w h'; optional fade (s).",
                  {"required": ["expected_revision", "start", "duration"], "properties": {"agent": T_AGENT, "expected_revision": T_REV, "file": {"type": "string"}, "media_ref": {"type": "string"},
                                                                                           "start": T_NUM, "duration": {"type": "number", "exclusiveMinimum": 0}, "source_in": T_NUM,
