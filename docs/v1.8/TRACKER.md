@@ -125,9 +125,18 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
    5 start 2–5 frames (40–80 ms) before the word, 1 is 18 frames late, 1 unmatched (the retake). The
    18-frame cue ("you can explain…", source 76.0 s) is a word boundary inside continuous speech: the sound
    runs unbroken through "formats, you can", so energy cannot place it, and the two Whisper passes disagree
-   (pipeline "you" at 76.29 s lasting 20 ms; harness "you" at 75.98 s). Meeting ±2 frames needs forced
-   alignment (a CTC aligner such as wav2vec2 run with the bundled onnxruntime); no aligner model is
-   installed, and adding one means downloading a model, which needs the owner's approval.
+   (pipeline "you" at 76.29 s lasting 20 ms; harness "you" at 75.98 s).
+   **Forced alignment tried and not adopted** (owner approved the download): wav2vec2-base-960h (ONNX,
+   Xenova export pinned at `a19f851b3d42`, SHA-256 checked, 378 MB, in the local model cache) with a numpy
+   CTC Viterbi aligner. Against the harness's independent starts, Whisper + acoustic refinement puts 86% of
+   word starts within 2 frames; the aligned starts only 25% (median 5.4 frames late). CTC letter spikes fall
+   40–340 ms after the sound onset and the lag varies, so a constant correction does not fix it. The code is
+   on the local branch `experiment/ctc-word-align` (not pushed, not wired in, no catalogue entry, so the app
+   never offers a model that does nothing).
+   **What T1.7 really needs**: a ground-truth reference for word boundaries inside continuous speech. The
+   harness's own word starts come from Whisper too, so for the failing cue it cannot say which side is
+   right. Next: a test clip with known word timings (synthesised speech with recorded boundaries), and
+   T1.7 judged against it; the FX3 cue list stays as a report.
 8. **Phase 2** onwards: unify the Director around `mcp/execution.py`; replace the 8-pattern gate.
 
 ## Checkpoint 2
