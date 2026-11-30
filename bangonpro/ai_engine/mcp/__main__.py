@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -27,6 +28,23 @@ from pathlib import Path
 from typing import Any
 
 from bangonpro.ai_engine.department.version import APP_VERSION as DEPT_VERSION
+
+
+def _private_stdin() -> Any:
+    """The client's protocol stream on a private descriptor; standard input becomes /dev/null.
+
+    Media tools the agents run (ffmpeg, melt) read standard input unless told otherwise. Inherited, they
+    consumed part of the client's next message and the server answered a parse error to "initialize"
+    (Linux CI, V1.8: the server started measuring loudness with ffmpeg). Children now inherit /dev/null.
+    """
+    try:
+        fd = os.dup(sys.stdin.fileno())
+        null = os.open(os.devnull, os.O_RDONLY)
+        os.dup2(null, sys.stdin.fileno())
+        os.close(null)
+    except (OSError, ValueError, AttributeError):
+        return sys.stdin  # no real descriptor (embedded or test streams): nothing to protect
+    return os.fdopen(fd, "r", encoding="utf-8", errors="replace", newline=None, buffering=1)
 
 
 def make_server(job_dir: str, allow: list[str] | None = None) -> tuple[Any, Any]:
@@ -205,13 +223,14 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "serve":
         from bangonpro.ai_engine.mcp.protocol import ToolError
 
+        protocol_in = _private_stdin()
         try:
             server, bt = make_server(a.job, a.allow)
         except ToolError as exc:
             print(json.dumps({"error": exc.to_dict()}), file=sys.stderr)
             return 2
         try:
-            server.serve()
+            server.serve(inp=protocol_in)
         finally:
             bt.disconnect()
         return 0

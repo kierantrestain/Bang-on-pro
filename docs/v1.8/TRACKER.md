@@ -44,7 +44,7 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T1 captions variant ("…and add captions") | **FAIL T1.7 only** (every other check passes): captions now follow measured word edges; most cues are within 5 frames, the worst is 18 frames (limit 2) | `docs/evidence/v1.8/phase1/T1b-captions/result.md` |
 | T5 QC seeded faults | **PASS** (synthetic media, real compiled timeline) | `tests/bangonpro/test_v18_phase1_gates.py::test_t5_*` |
 | T4 apply / rollback | **Partial**: export removed from approved batches (C++); atomic rollback not yet re-engineered or GUI-tested | — |
-| T3 free-form requests | **Started**: one request on FX3 ("move the bit about Netflix to the start") carried out by the Director and checked independently; the full T3 set is not yet run | `docs/evidence/v1.8/phase2/T3/move-netflix-to-start.md` |
+| T3 free-form requests | **Started**: four requests on FX3 (move a section, add a title, zoom on a phrase, end on a line) carried out by the Director and judged by the harness; one exposed a clipped word (fixed). The full T3 set is not yet run | `docs/evidence/v1.8/phase2/T3/` |
 | V1.7 long-form journey (10 min, 3 cameras) | **PASS on macOS** at checkpoint 2 (it failed on the v1.7 baseline on macOS too: dead air in 13 places) | `tests/bangonpro/run_v17_longform.py` (CI runs it on Linux) |
 | T2, T6–T15 | Not started | — |
 
@@ -183,6 +183,18 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   - *New tool* `bop_move_range` (ripple move of a section on every track, `draft_qc.move_range_ops`) and
     *new check* `words_at` (what is heard over a timeline range); every check must prove the change.
   - Open: the Director does not yet tidy lead-ins a move leaves behind ("Let me say that again…").
+  - *Clipped words* (from "end the video on the line about the gap", which cut through "gap."): QC reports
+    `CLIPPED_WORD` for any dialogue cut inside a word's measured sound (programme start and end included),
+    and `bop_remove_range` / `bop_move_range` move an edge out of a word to its nearer edge. The T5 "clean"
+    fixture now starts and ends 0.6 s clear of its words (its tone never stops, so its old edges were inside
+    the sound of the first and last word).
+- **Linux-only stdio failure, diagnosed and fixed**: the new failure message showed the server answering
+  `initialize` with a parse error. Since checkpoint 1 the server runs ffmpeg (loudness), and ffmpeg reads
+  standard input: it inherited the protocol pipe and swallowed the client's first message. `mcp serve` now
+  keeps the protocol stream on a private descriptor and gives children `/dev/null`
+  (`test_media_tools_cannot_read_the_clients_messages`; without the fix a child `cat` reads the whole
+  `initialize`). The loudness call also passes `-nostdin`. CI on `7c51c1410`: C++ build and CTest pass,
+  long-form journey passes on Linux, this was the only failing test.
 - **Test isolation (found at this checkpoint)**: the suite read the developer's real
   `~/.config/bangonpro`. With Codex authorised on the test Mac, every brief the rules could not settle went
   to the real subscription: 389 calls, about 1.19 million tokens over one day of local test runs

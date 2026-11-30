@@ -428,6 +428,7 @@ def timeline_integrity_defects(v: DraftView) -> list[dict[str, Any]]:
 
     out += _dead_air_defects(v, removing_silence)
     out += _caption_drift_defects(v)
+    out += _clipped_word_defects(v)
     out += _loudness_defects(v)
     return out
 
@@ -471,12 +472,12 @@ def _dialogue_lufs(v: DraftView) -> tuple[float | None, str]:
         return None, "dialogue processing could not be reproduced for measurement (measured on the rendered draft)"
     post = f"{chain}," if chain else ""
     graph = ";".join(parts) + ";" + "".join(labels) + f"concat=n={len(labels)}:v=0:a=1,{post}ebur128=peak=true[out]"
-    cmd = ["ffmpeg", "-hide_banner", "-nostats"]
+    cmd = ["ffmpeg", "-nostdin", "-hide_banner", "-nostats"]
     for p in paths:
         cmd += ["-i", p]
     cmd += ["-filter_complex", graph, "-map", "[out]", "-f", "null", "-"]
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False)
+        res = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=1800, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, f"ffmpeg failed: {exc}"
     m = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", res.stderr)
@@ -507,6 +508,67 @@ def _loudness_defects(v: DraftView) -> list[dict[str, Any]]:
     sev = "error" if finishing else "info"
     return [_defect("LOUDNESS_MISSED", sev, "audio_engineer", 0.9, 0.0, v.s(v.end_frame), f"Dialogue measures {lufs:.1f} LUFS; the target is {target:.1f} LUFS (±{LOUDNESS_TOLERANCE_LU:g})",
                     how, {"kind": "level_all", "gain_db": round(target - lufs, 1)})]
+
+
+def _word_spans(v: DraftView) -> list[tuple[float, float, str]]:
+    """Spoken words on the master clock at their measured (acoustic) edges; empty without media."""
+    if not v.st.media_assets:
+        return []
+    from bangonpro.ai_engine.department import editorial_text as et
+
+    try:
+        from bangonpro.ai_engine.department.editorial_pacing import acoustic_word_map
+
+        amap = acoustic_word_map(v.st)
+    except (OSError, RuntimeError, ValueError):
+        return []
+    out = []
+    for s in v.st.transcript_segments:
+        if getattr(s, "deleted", False):
+            continue
+        for w in et.segment_words(s):
+            if not et.is_speech_token(w.get("word")):
+                continue
+            ms, me = amap.get((float(w["start_sec"]), float(w["end_sec"])), (float(w["start_sec"]), float(w["end_sec"])))
+            if me - ms > 0.04:
+                out.append((float(ms), float(me), str(w["word"])))
+    return sorted(out)
+
+
+def _word_at(spans: list[tuple[float, float, str]], m: float, guard: float = 0.03) -> tuple[float, float, str] | None:
+    return next((w for w in spans if w[0] + guard < m < w[1] - guard), None)
+
+
+def _clipped_word_defects(v: DraftView) -> list[dict[str, Any]]:
+    """V1.8: a cut on the dialogue track that passes through a word's sound (programme start and end included).
+
+    The pacing plan never cuts inside a word, but an agent's edit can (T3 on FX3: "end the video on the line
+    about the gap" cut through "gap."). A cut between two clips that continue the same source is not a cut.
+    """
+    clips = sorted(v.c.a1_clips, key=lambda c: c.timeline_start)
+    spans = _word_spans(v) if clips else []
+    if not spans:
+        return []
+    out: list[dict[str, Any]] = []
+    for k, c in enumerate(clips):
+        first, last = v._master_of(c, c.timeline_start), v._master_of(c, c.timeline_end_inclusive)
+        if first is None or last is None:
+            continue
+        prev = clips[k - 1] if k else None
+        nxt = clips[k + 1] if k + 1 < len(clips) else None
+        prev_end = v._master_of(prev, prev.timeline_end_inclusive) if prev is not None and prev.media_ref == c.media_ref and prev.timeline_end_inclusive + 1 == c.timeline_start else None
+        next_start = v._master_of(nxt, nxt.timeline_start) if nxt is not None and nxt.media_ref == c.media_ref and c.timeline_end_inclusive + 1 == nxt.timeline_start else None
+        edges = []
+        if prev_end is None or abs(first - (prev_end + 1.0 / v.fps)) > 1.5 / v.fps:
+            edges.append((c.timeline_start, first, "starts"))
+        if next_start is None or abs(next_start - (last + 1.0 / v.fps)) > 1.5 / v.fps:
+            edges.append((c.timeline_end_inclusive + 1, last + 1.0 / v.fps, "ends"))
+        for frame, m, how in edges:
+            w = _word_at(spans, m)
+            if w is not None:
+                out.append(_defect("CLIPPED_WORD", "error", "rough_cut", 0.9, v.s(frame), v.s(frame),
+                                   f"The cut where a clip {how} at {v.s(frame):.2f}s passes through the word '{w[2]}'", "word edges measured on the dialogue audio"))
+    return out
 
 
 def _dead_air_defects(v: DraftView, removing_silence: bool) -> list[dict[str, Any]]:
@@ -705,8 +767,36 @@ def switch_camera_ops(v: DraftView, start_sec: float, end_sec: float, camera_id:
     return ops
 
 
+def snap_out_of_words(v: DraftView, t_sec: float, spans: list[tuple[float, float, str]] | None = None, pad_sec: float = 0.06) -> float:
+    """A timeline time moved out of any word it falls inside, to the nearer edge of that word's sound.
+
+    Agents give range edges from transcript timing, which is only accurate to about ±0.3 s; a cut there can
+    land inside a word. The edge moves to just before the word (if nearer its start) or just after it,
+    staying inside the dialogue clip at that point.
+    """
+    spans = _word_spans(v) if spans is None else spans
+    f = v.f(t_sec)
+    clip = next((c for c in v.c.a1_clips if c.timeline_start <= f <= c.timeline_end_inclusive), None)
+    m = v.audio_master_at(f) if clip is not None else None
+    w = _word_at(spans, m) if m is not None else None
+    if w is None:
+        return t_sec
+    target = w[0] - pad_sec if (m - w[0]) <= (w[1] - m) else w[1] + pad_sec
+    t2 = t_sec + (target - m)
+    lo, hi = v.s(clip.timeline_start), v.s(clip.timeline_end_inclusive + 1)
+    return min(max(t2, lo), hi)
+
+
 def remove_range_ops(v: DraftView, start_sec: float, end_sec: float) -> list[dict[str, Any]]:
-    """Remove [start, end) from every track and close the gap (picture, sound, graphics, captions)."""
+    """Remove [start, end) from every track and close the gap (picture, sound, graphics, captions).
+
+    V1.8: an edge that falls inside a word moves to the nearer edge of that word (``snap_out_of_words``).
+    """
+    spans = _word_spans(v)
+    if spans:
+        end_prog = v.s(v.end_frame)
+        start_sec = snap_out_of_words(v, start_sec, spans)
+        end_sec = end_sec if end_sec >= end_prog - 1e-6 else snap_out_of_words(v, end_sec, spans)
     f0, f1 = v.f(start_sec), v.f(end_sec)
     d = f1 - f0
     if d < 1:
@@ -752,6 +842,11 @@ def move_range_ops(v: DraftView, start_sec: float, end_sec: float, to_sec: float
     together; the material in between closes up or makes room. Clips are split at the three boundaries,
     parked past the end of the programme, then placed in the new order, so no step overlaps another clip.
     """
+    spans = _word_spans(v)
+    if spans:  # V1.8: no boundary inside a word (the section, and the point it is inserted at)
+        end_prog = v.s(v.end_frame)
+        start_sec, end_sec = snap_out_of_words(v, start_sec, spans), (end_sec if end_sec >= end_prog - 1e-6 else snap_out_of_words(v, end_sec, spans))
+        to_sec = to_sec if to_sec <= 1e-6 or to_sec >= end_prog - 1e-6 else snap_out_of_words(v, to_sec, spans)
     f0, f1, ft = v.f(start_sec), v.f(end_sec), v.f(to_sec)
     d = f1 - f0
     if d < 1:

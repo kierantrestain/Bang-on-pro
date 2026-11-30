@@ -221,6 +221,23 @@ def test_stdio_protocol_conventions(job: Any) -> None:
     assert presence["client"] == "Claude Code" and presence["status"] == "disconnected"
 
 
+def test_media_tools_cannot_read_the_clients_messages() -> None:
+    """Linux CI, V1.8: an ffmpeg run inside the server inherited its standard input and swallowed part of the
+    client's "initialize", which then came back as a parse error. The server keeps the protocol stream on a
+    private descriptor and children read /dev/null."""
+    script = (
+        "import json, subprocess\n"
+        "from bangonpro.ai_engine.mcp.__main__ import _private_stdin\n"
+        "inp = _private_stdin()\n"
+        "child = subprocess.run(['cat'], capture_output=True, text=True, timeout=20)\n"
+        "print(json.dumps({'child_read': child.stdout, 'line': inp.readline().strip()}))\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], input='{"jsonrpc": "2.0", "id": 1, "method": "initialize"}\n', capture_output=True, text=True,
+                          timeout=60, cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO)}, check=False)
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out["child_read"] == "" and json.loads(out["line"])["method"] == "initialize", (out, proc.stderr[-500:])
+
+
 @needs_media
 def test_official_mcp_sdk_client_can_connect(job: Any) -> None:
     """Independent conformance check with the reference MCP client implementation (dev-only dependency)."""

@@ -144,10 +144,12 @@ def test_t5_clean_timeline_passes_and_empty_edit_point_is_caught(tmp_path: Path)
     b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "clean", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
     for tid, kind in (("V1", "video"), ("A1", "audio")):
         b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
-    # 12-15 s then 15-18 s of the same source: one continuous take split for no reason
+    # 11.4-15 s then 15-18.5 s of the same source: one continuous take split for no reason. The words run
+    # 12.0-17.9 s over a tone that never stops, so the programme starts and ends 0.6 s clear of them (a cut
+    # inside the sound attached to a word is CLIPPED_WORD).
     for tid, stream in (("V1", "video"), ("A1", "audio")):
-        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"x_{tid}", track_id=tid, in_frame=_f(12.0), out_frame=_f(15.0) - 1, timeline_start=0, params={"stream": stream})
-        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"y_{tid}", track_id=tid, in_frame=_f(15.0), out_frame=_f(18.0) - 1, timeline_start=_f(15.0) - _f(12.0), params={"stream": stream})
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"x_{tid}", track_id=tid, in_frame=_f(11.4), out_frame=_f(15.0) - 1, timeline_start=0, params={"stream": stream})
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"y_{tid}", track_id=tid, in_frame=_f(15.0), out_frame=_f(18.5) - 1, timeline_start=_f(15.0) - _f(11.4), params={"stream": stream})
     compiled = compile_command_batches([b.build()])
     codes = {d["code"]: d for d in check_draft(DraftView(st, compiled)) if d["severity"] == "error"}
     assert set(codes) == {"EMPTY_EDIT_POINT"}, codes
@@ -274,6 +276,38 @@ def test_committed_t1_evidence_is_complete() -> None:
             pytest.skip(f"{p} not generated in this checkout")
         doc = json.loads(p.read_text(encoding="utf-8"))
         assert {c["id"] for c in doc["checks"]} >= {"T1.1", "T1.2", "T1.3", "T1.3b", "T1.3c", "T1.4", "T1.5", "T1.6", "T1.7", "T1.8"}
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is required to build the seeded media")
+def test_clipped_word_is_caught_and_range_edges_snap_out_of_words(tmp_path: Path) -> None:
+    """T3 on FX3: "end the video on the line about the gap" cut through "gap." and QC passed it."""
+    from bangonpro.ai_engine.department.draft_qc import (
+        _clipped_word_defects,
+        remove_range_ops,
+        snap_out_of_words,
+    )
+
+    media = tmp_path / "words.mp4"
+    _make_media(media)
+    st = _state(tmp_path, media)
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="cw",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "cw", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    # source 6-10 s (ends in the 8-10 s silence) then 11.4-16.2 s: the programme ends in the middle of "india" (16.0-16.4)
+    for tid, stream in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"p_{tid}", track_id=tid, in_frame=_f(6.0), out_frame=_f(10.0) - 1, timeline_start=0, params={"stream": stream})
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"q_{tid}", track_id=tid, in_frame=_f(11.4), out_frame=_f(16.2) - 1, timeline_start=_f(10.0) - _f(6.0), params={"stream": stream})
+    v = DraftView(st, compile_command_batches([b.build()]))
+    found = _clipped_word_defects(v)
+    assert len(found) == 1 and "'india'" in found[0]["message"] and abs(found[0]["start"] - v.s(v.end_frame)) < 0.05, found
+    # a removal whose start lands inside "echo" (14.0-14.4 s source = 6.6-7.0 s on the timeline) moves out of it
+    t_echo = 4.0 + (14.2 - 11.4)
+    snapped = snap_out_of_words(v, t_echo)
+    assert abs(snapped - t_echo) > 0.1
+    ops = remove_range_ops(v, t_echo, v.s(v.end_frame))
+    assert ops and all(op.get("params", {}).get("split_frame", -1) != v.f(t_echo) for op in ops)
 
 
 # ---------------------------------------------------------------------- linked edits (defect 2)
