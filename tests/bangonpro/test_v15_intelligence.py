@@ -35,6 +35,18 @@ needs_media = pytest.mark.skipif(not all(shutil.which(t) for t in ("ffmpeg", "ff
 OUT = os.environ.get("BANGONPRO_EVIDENCE_OUT")
 
 
+def _finished(status: str, doc: dict) -> bool:
+    """The job finished with a draft and no agent failed.
+
+    V1.8: QC findings on the emitted timeline alone may hold the status at ``completed_with_errors``
+    (they are listed in ``qc_blocked``). That is still a finished, editable draft; an agent failure is not.
+    """
+    if status == "draft_ready":
+        return True
+    failed = [a for a, r in (doc.get("agents") or {}).items() if r.get("status") == "failed"]
+    return status == "completed_with_errors" and bool(doc.get("qc_blocked")) and not failed
+
+
 def _evidence(name: str, doc: dict[str, Any]) -> None:
     if OUT:
         Path(OUT).mkdir(parents=True, exist_ok=True)
@@ -320,7 +332,7 @@ def pristine(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         j = ProductionJob.create(job_root=base / "jobs", brief="Edit this podcast into a complete YouTube episode", inputs=[f"cam_{r}={p}" for r, p in cams.items()],
                                  profile_ref="podcast_multicam", mode="full_production_draft", options=JobOptions(), job_id="pristine")
         j.run()
-        assert j.doc["status"] == "draft_ready"
+        assert _finished(j.doc["status"], j.doc), j.doc.get("qc_blocked")
     return {"base": base, "dir": j.dir, "assets": assets}
 
 

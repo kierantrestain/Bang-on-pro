@@ -183,12 +183,20 @@ def _shot_rows(shots: Iterable[Any]) -> list[dict[str, float]]:
     return sorted(rows, key=lambda r: r["t_in"])
 
 
-def edited_words(segments: Iterable[Any], shots: Iterable[Any] | None, *, exclude: list[tuple[float, float]] | None = None) -> list[dict[str, Any]]:
-    """Spoken words mapped onto the edited timeline through the shots (master clock if no shots)."""
+def edited_words(segments: Iterable[Any], shots: Iterable[Any] | None, *, exclude: list[tuple[float, float]] | None = None,
+                 acoustic: dict[tuple[float, float], tuple[float, float]] | None = None) -> list[dict[str, Any]]:
+    """Spoken words mapped onto the edited timeline through the shots (master clock if no shots).
+
+    V1.8: ``acoustic`` maps each word's ASR (start, end) to its measured edges, so a caption appears when
+    its first word is actually heard (ASR edges are only accurate to about ±0.3 s).
+    """
     rows = _shot_rows(shots) if shots is not None else None
     out: list[dict[str, Any]] = []
     for seg in et.spoken_segments(segments):
         for w in et.segment_words(seg):
+            if acoustic:
+                ms, me = acoustic.get((float(w["start_sec"]), float(w["end_sec"])), (w["start_sec"], w["end_sec"]))
+                w = {**w, "start_sec": float(ms), "end_sec": float(max(me, ms))}
             mid = (w["start_sec"] + w["end_sec"]) / 2.0
             if exclude and any(a - 1e-3 <= mid <= b + 1e-3 for a, b in exclude):
                 continue
@@ -306,14 +314,27 @@ def _sound_events(state: Any, shots: Any) -> list[dict[str, Any]]:
     return out
 
 
-def retime_captions_to_shots(segments: Iterable[Any], shots: Iterable[Any] | None, *, profile: dict[str, Any], names: dict[str, str] | None = None, exclude: list[tuple[float, float]] | None = None, sound_events: list[dict[str, Any]] | None = None) -> list[CaptionCue]:
+def retime_captions_to_shots(segments: Iterable[Any], shots: Iterable[Any] | None, *, profile: dict[str, Any], names: dict[str, str] | None = None, exclude: list[tuple[float, float]] | None = None, sound_events: list[dict[str, Any]] | None = None,
+                             acoustic: dict[tuple[float, float], tuple[float, float]] | None = None) -> list[CaptionCue]:
     """Pure: captions for any shot list (``EditShot``s or dicts with master/timeline in/out)."""
     rules = caption_rules(profile)
     shot_list = list(shots) if shots is not None else None
-    words = edited_words(segments, shot_list, exclude=exclude)
+    words = edited_words(segments, shot_list, exclude=exclude, acoustic=acoustic)
     names = names or {}
     tl_end = max((r["t_out"] for r in _shot_rows(shot_list)), default=None) if shot_list else None
     return build_cues(words, rules, names=names, term_rules=terminology_rules(rules["terminology"], names.values()), sound_events=sound_events, timeline_end=tl_end)
+
+
+def _acoustic_map(state: Any) -> dict[tuple[float, float], tuple[float, float]] | None:
+    """Measured word edges for caption timing (None when the state has no media to measure)."""
+    if not getattr(state, "media_assets", None):
+        return None
+    from bangonpro.ai_engine.department.editorial_pacing import acoustic_word_map
+
+    try:
+        return acoustic_word_map(state) or None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def build_captions_v122(state: Any) -> list[CaptionCue]:
@@ -326,6 +347,7 @@ def build_captions_v122(state: Any) -> list[CaptionCue]:
         names=_names(state),
         exclude=exclude,
         sound_events=_sound_events(state, shots) if caption_rules(state.profile)["sound_tags"] else None,
+        acoustic=_acoustic_map(state),
     )
     tr = state.intent.time_range_sec
     if tr is not None and not shots:

@@ -1025,7 +1025,17 @@ class ProductionJob:
         if "draft_qc" in self.doc:
             self.doc["final_verification"]["draft_qc"] = {k: v for k, v in self.doc["draft_qc"].items() if k != "defects"}
         self.doc["processing_elapsed_sec"] = round(elapsed + float(self.doc.get("processing_elapsed_sec", 0.0)), 3)
-        self.doc["status"] = "completed_with_errors" if failed else ("awaiting_review" if self.doc["mode"] == MODE_ASSISTED else "draft_ready")
+        # V1.8: a critical defect on the emitted timeline blocks a "complete" result. The draft is still
+        # written and editable; the job reports that it finished with problems and names each one.
+        from bangonpro.ai_engine.department.draft_qc import BLOCKING_CODES
+
+        critical = [d for d in (self.doc.get("draft_qc") or {}).get("defects", []) if d["severity"] in ql.CRITICAL_SEVERITIES and d["code"] in BLOCKING_CODES]
+        self.doc["qc_blocked"] = (
+            {"count": len(critical), "codes": sorted({d["code"] for d in critical}),
+             "items": [f"{d['code']} at {d['start']:.2f}-{d['end']:.2f}s: {d['message']}" for d in critical[:20]]}
+            if critical else None
+        )
+        self.doc["status"] = "completed_with_errors" if (failed or critical) else ("awaiting_review" if self.doc["mode"] == MODE_ASSISTED else "draft_ready")
         from bangonpro.ai_engine.department.brief_coverage import job_reasoning_summary
 
         self.doc["reasoning"] = job_reasoning_summary(str(self.doc["job_id"]), self.doc.get("brief_coverage"))
@@ -1100,6 +1110,8 @@ class ProductionJob:
             # V1.4: direct agent edits (MCP tools, correction loop) are replayed after the agents' batches.
             layer = EditLayer(self.draft_dir)
             project = self.draft_dir / f"{st.sequence_id}_draft.kdenlive"
+            # V1.8: QC's planned-vs-actual length check only applies while no agent edit has changed the cut
+            st.metadata["draft_has_agent_edits"] = bool(layer.exists and layer.active_entries())
             if layer.exists:
                 base_sig = hashlib.sha1(json.dumps([b["request_id"] for b in batches]).encode()).hexdigest()[:16]  # noqa: S324 - change detection
                 if layer.doc.get("base_signature") != base_sig:

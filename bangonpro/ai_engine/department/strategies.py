@@ -397,9 +397,10 @@ def decide(ev: dict[str, Any]) -> tuple[bool, str]:
     sp = ev["splits"]
     if "held_out" not in sp or "validation" not in sp:
         return False, "not enough scenarios for an independent held-out evaluation"
-    crit = [r["key"] for r in ev["scenarios"] if r["candidate"]["errors"] > r["baseline"]["errors"]]
+    crit = [r for r in ev["scenarios"] if r["candidate"]["errors"] > r["baseline"]["errors"]]
     if crit:
-        return False, f"critical regression: new error-severity defects in {len(crit)} scenario(s)"
+        new_codes = sorted({c for r in crit for c in set(r["candidate"].get("codes", [])) - set(r["baseline"].get("codes", []))})
+        return False, f"critical regression: new error-severity defects in {len(crit)} scenario(s)" + (f" ({', '.join(new_codes)})" if new_codes else "")
     ho, va = sp["held_out"], sp["validation"]
     gain = ho["candidate_score"] - ho["baseline_score"]
     if gain <= 0.0:

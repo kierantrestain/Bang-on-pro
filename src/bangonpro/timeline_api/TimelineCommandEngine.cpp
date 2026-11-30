@@ -148,6 +148,7 @@ bool frameRangeFromJson(const QJsonObject &obj, FrameRange *frOut, QString *erro
             }
             return false;
         }
+        fr.fpsExplicit = true;
     }
     if (obj.contains(QStringLiteral("fps_den"))) {
         if (!jsonValueIsStrictInt(obj.value(QStringLiteral("fps_den")), &fr.fpsDen)) {
@@ -156,6 +157,12 @@ bool frameRangeFromJson(const QJsonObject &obj, FrameRange *frOut, QString *erro
             }
             return false;
         }
+    }
+    if (fr.fpsExplicit && (fr.fpsNum <= 0 || fr.fpsDen <= 0)) {
+        if (errorOut != nullptr) {
+            *errorOut = QStringLiteral("frame_range.fps_num and fps_den must be positive");
+        }
+        return false;
     }
     *frOut = fr;
     return true;

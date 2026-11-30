@@ -187,17 +187,7 @@ def check_draft(v: DraftView) -> list[dict[str, Any]]:
         if (sh.end - sh.start) / v.fps < FLASH_SHOT_SEC and sh.lane == "V1":
             out.append(_defect("FLASH_SHOT", "error", "multicam_director", 0.95, v.s(sh.start), v.s(sh.end), f"{sh.camera_id} on screen for {(sh.end - sh.start) / v.fps:.2f}s", "timeline structure",
                                {"kind": "absorb_shot", "clip_id": sh.clip_id, "prev": shots[i - 1].clip_id if i else None}))
-    # Picture/sound sync
-    for sh in shots:
-        mid = (sh.start + sh.end) // 2
-        pm, _ = v.picture_master_at(mid)
-        am = v.audio_master_at(mid)
-        if pm is None or am is None:
-            continue
-        delta = pm - am
-        if abs(delta) * v.fps > 1.5:
-            out.append(_defect("AV_DESYNC", "error", "synchronisation", 0.92, v.s(sh.start), v.s(sh.end), f"Picture is {delta:+.2f}s from the dialogue", "sync map (master clock)",
-                               {"kind": "slip", "clip_id": sh.clip_id, "frames": -round(delta * v.fps)}))
+    # Picture/sound sync: see timeline_integrity_defects (V1.8 samples several points per shot)
     # Camera choice vs who is speaking
     # Deliberate cutaways (an editor's or agent's stated reaction / listening shot) are not wrong-camera shots.
     reaction_ids = {c.clip_id for c in v.c.v1_clips + v.c.v1b_clips if INTENTIONAL_CUTAWAY.search(str(c.params.get("reason", ""))) or c.params.get("reaction")}
@@ -278,7 +268,287 @@ def check_draft(v: DraftView) -> list[dict[str, Any]]:
                                {"kind": "delete_caption", "caption_id": cap.get("caption_id")}))
         elif dur < 0.7 and len(str(cap.get("text", "")).split()) >= 3:
             out.append(_defect("CAPTION_UNREADABLE", "warning", "captions", 0.8, v.s(cap["in_frame"]), v.s(cap["out_frame"] + 1), f"{len(str(cap.get('text', '')).split())} words in {dur:.2f}s", "caption timing"))
+    out += timeline_integrity_defects(v)
     return sorted(out, key=lambda d: (d["start"], d["code"]))
+
+
+# ---------------------------------------------------------------------- V1.8 timeline integrity
+# Errors that stop a job being reported complete (the master specification's QC errors). Other errors
+# keep their severity and appear in the review list, as before V1.8.
+BLOCKING_CODES: frozenset[str] = frozenset({
+    "FRAME_RATE_NOT_SOURCE", "PICTURE_GAP", "ACCIDENTAL_GAP", "EMPTY_EDIT_POINT", "AV_DESYNC", "DURATION_MISMATCH",
+    "OPENING_DEAD_AIR", "RESIDUAL_DEAD_AIR", "CAPTION_DRIFT", "CAPTION_OUTSIDE_PROGRAM", "LOUDNESS_MISSED",
+})
+ACCIDENTAL_GAP_MAX_SEC = 0.5  # a gap shorter than this between clips is a mistake, never a choice
+SILENCE_ERROR_SEC = 1.0  # dead air longer than this in an edit that removes silence is a defect
+OPENING_SILENCE_SEC = 0.35  # an edit that removes silence must not open on dead air
+CAPTION_DRIFT_FRAMES = 2
+
+
+def _norm(text: str) -> str:
+    return "".join(ch for ch in str(text).casefold() if ch.isalnum())
+
+
+def timeline_integrity_defects(v: DraftView) -> list[dict[str, Any]]:
+    """Structural and acoustic defects of the emitted timeline (V1.8 Phase 1).
+
+    Everything is measured on the compiled draft itself: accidental gaps, edit points that remove
+    nothing, picture/dialogue sync sampled at several points per shot, the sequence timebase against
+    the probed source, residual dead air in the assembled dialogue (acoustically, not from ASR), and
+    caption drift against the words they show.
+    """
+    out: list[dict[str, Any]] = []
+    st, fps = v.st, v.fps
+    # Dead air is a defect when the job was asked to remove silence; in a first cut that keeps the
+    # conversation natural it is reported as a warning (it still appears in the review list).
+    removing_silence = bool(getattr(st.intent, "remove_silence", False))
+
+    # Sequence timebase follows the footage (the 25 fps default that broke every cut in V1.7)
+    conform = st.metadata.get("sequence_conform") or {}
+    if conform.get("fps_rational"):
+        n, d = (int(x) for x in str(conform["fps_rational"]).split("/"))
+        if v.c.fps_num * d != n * v.c.fps_den:
+            out.append(_defect("FRAME_RATE_NOT_SOURCE", "error", "media_ingest", 0.99, 0.0, v.s(v.end_frame),
+                               f"The sequence runs at {v.c.fps_num}/{v.c.fps_den} fps but the footage is {n}/{d}", "sequence settings vs probed source"))
+
+    def source_changes_at(lst: list[CompiledClip], frame: int) -> bool:
+        """True when this track switches source (or source time) at ``frame``: a real cut on that track."""
+        before = next((c for c in lst if c.timeline_start <= frame - 1 <= c.timeline_end_inclusive), None)
+        after = next((c for c in lst if c.timeline_start <= frame <= c.timeline_end_inclusive), None)
+        if before is None or after is None:
+            return before is not after
+        return before.media_ref != after.media_ref or after.in_frame != before.in_frame + (frame - before.timeline_start)
+
+    for tid, lst in (("V1", v.c.v1_clips), ("A1", v.c.a1_clips)):
+        other = v.c.a1_clips if tid == "V1" else v.c.v1_clips
+        clips = sorted(lst, key=lambda c: c.timeline_start)
+        for prev, cur in zip(clips, clips[1:], strict=False):
+            gap = cur.timeline_start - (prev.timeline_end_inclusive + 1)
+            if 0 < gap and gap / fps < ACCIDENTAL_GAP_MAX_SEC:
+                out.append(_defect("ACCIDENTAL_GAP", "error", "rough_cut", 0.97, v.s(prev.timeline_end_inclusive + 1), v.s(cur.timeline_start),
+                                   f"{gap}-frame gap between clips on {tid}", "timeline structure", {"kind": "close_gap", "track": tid, "start": prev.timeline_end_inclusive + 1, "end": cur.timeline_start}))
+            same_source = prev.media_ref and prev.media_ref == cur.media_ref and gap == 0
+            # A split that follows a real cut on the linked track (a camera switch over continuous dialogue,
+            # or a mic switch over a held shot) is a linked edit, not a meaningless one.
+            linked_cut = source_changes_at(other, cur.timeline_start)
+            if same_source and not linked_cut and cur.in_frame == prev.out_frame + 1 and json.dumps(prev.filters, sort_keys=True, default=str) == json.dumps(cur.filters, sort_keys=True, default=str):
+                out.append(_defect("EMPTY_EDIT_POINT", "error", "rough_cut", 0.98, v.s(cur.timeline_start), v.s(cur.timeline_start + 1),
+                                   f"Cut on {tid} at {v.s(cur.timeline_start):.2f}s removes nothing (the next clip continues the same source)", "timeline structure",
+                                   {"kind": "join", "track": tid, "clip_id": prev.clip_id, "next": cur.clip_id}))
+
+    # Picture/dialogue sync, sampled near each end and in the middle of every shot
+    for sh in v.program_shots():
+        if sh.end - sh.start < 3:
+            continue
+        for frame in (sh.start + 1, (sh.start + sh.end) // 2, sh.end - 2):
+            pm, _ = v.picture_master_at(frame)
+            am = v.audio_master_at(frame)
+            if pm is None or am is None:
+                continue
+            delta = pm - am
+            if abs(delta) * fps > 1.5:
+                out.append(_defect("AV_DESYNC", "error", "synchronisation", 0.92, v.s(sh.start), v.s(sh.end), f"Picture is {delta:+.2f}s from the dialogue at {v.s(frame):.2f}s",
+                                   "sync map (master clock), sampled per shot", {"kind": "slip", "clip_id": sh.clip_id, "frames": -round(delta * fps)}))
+                break
+
+    # Planned programme length = emitted length, while the programme is still the rough cut's (an agent
+    # edit, a revision or a simulation may change the cut and its length legitimately). Graphics and
+    # music that run past the programme are not part of its length.
+    planned = st.metadata.get("planned_total_frames")
+    plan_clips = st.metadata.get("planned_program_clips")
+    unchanged = (sorted(c.clip_id for c in v.c.v1_clips) == sorted(plan_clips)) if plan_clips else not st.metadata.get("draft_has_agent_edits")
+    if planned and unchanged:
+        pf, pn, pd = (int(x) for x in planned)
+        planned_sec = pf * pd / pn
+        program_end = max((c.timeline_end_inclusive + 1 for c in v.c.v1_clips + v.c.a1_clips), default=0)
+        actual_sec = program_end / fps
+        if abs(planned_sec - actual_sec) > 1.0 / fps + 1e-9:
+            out.append(_defect("DURATION_MISMATCH", "error", "rough_cut", 0.97, 0.0, round(actual_sec, 3),
+                               f"The plan was {planned_sec:.3f}s but the timeline is {actual_sec:.3f}s", "planned frames vs emitted timeline"))
+
+    out += _dead_air_defects(v, removing_silence)
+    out += _caption_drift_defects(v)
+    out += _loudness_defects(v)
+    return out
+
+
+LOUDNESS_TOLERANCE_LU = 1.0
+_AUDIO_GAIN_EFFECTS = frozenset({"volume", "gain", "audiolevel"})
+
+
+def _dialogue_lufs(v: DraftView) -> tuple[float | None, str]:
+    """Integrated loudness (EBU R128) of the dialogue track as assembled, clip gain included.
+
+    Measured with ffmpeg's ebur128 on the A1 source ranges in timeline order. Returns ``(None, why)``
+    when the clips carry processing other than gain (that case is measured on the rendered draft).
+    """
+    import shutil
+    import subprocess
+
+    clips = sorted(v.c.a1_clips, key=lambda c: c.timeline_start)
+    if not clips or not shutil.which("ffmpeg"):
+        return None, "no dialogue clips or no ffmpeg"
+    paths: list[str] = []
+    parts: list[str] = []
+    labels: list[str] = []
+    for k, c in enumerate(clips):
+        asset = next((a for a in v.st.media_assets.values() if a.media_ref == c.media_ref), None)
+        if asset is None or asset.audio_codec is None:
+            return None, f"no audio source for {c.clip_id}"
+        if any((f.get("kdenlive_id") or f.get("mlt_service")) not in _AUDIO_GAIN_EFFECTS for f in c.filters):
+            return None, "dialogue has processing beyond clip gain (measured on the rendered draft)"
+        if asset.file_path not in paths:
+            paths.append(asset.file_path)
+        idx = paths.index(asset.file_path)
+        gain = _gain(c) or 0.0
+        t0, t1 = c.in_frame / v.fps, (c.out_frame + 1) / v.fps
+        parts.append(f"[{idx}:a]atrim=start={t0:.6f}:end={t1:.6f},asetpts=PTS-STARTPTS,volume={gain:.3f}dB[a{k}]")
+        labels.append(f"[a{k}]")
+    # The audio engineer's dialogue chain runs on the track (``compiled.audio_filters``); its ffmpeg twin is
+    # ``state.ffmpeg_audio_filtergraph``. Measure through it, or not at all: the raw dialogue is not what plays.
+    chain = str(getattr(v.st, "ffmpeg_audio_filtergraph", "") or "").strip()
+    if v.c.audio_filters and (not chain or ";" in chain):
+        return None, "dialogue processing could not be reproduced for measurement (measured on the rendered draft)"
+    post = f"{chain}," if chain else ""
+    graph = ";".join(parts) + ";" + "".join(labels) + f"concat=n={len(labels)}:v=0:a=1,{post}ebur128=peak=true[out]"
+    cmd = ["ffmpeg", "-hide_banner", "-nostats"]
+    for p in paths:
+        cmd += ["-i", p]
+    cmd += ["-filter_complex", graph, "-map", "[out]", "-f", "null", "-"]
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=1800, check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"ffmpeg failed: {exc}"
+    m = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", res.stderr)
+    how = "ebur128 on the assembled dialogue" + (" through the audio engineer's chain" if chain else "")
+    return (float(m[-1]), how) if m else (None, "ebur128 printed no integrated loudness")
+
+
+def _loudness_defects(v: DraftView) -> list[dict[str, Any]]:
+    """Dialogue loudness against the profile target; an error when the job included audio finishing."""
+    from bangonpro.show_profiles.loader import get_effective_profile_settings
+
+    finishing = bool(v.st.audio_filters) or bool(getattr(v.st.intent, "restore_audio", False)) or getattr(v.st.intent, "loudness_target_lufs", None) is not None
+    try:
+        eff = get_effective_profile_settings(v.st.profile)
+    except (KeyError, TypeError, ValueError):
+        eff = {}
+    # The target the audio engineer actually normalised to (its loudnorm I=) wins over profile defaults
+    chain_target = re.search(r"loudnorm=I=(-?\d+(?:\.\d+)?)", str(getattr(v.st, "ffmpeg_audio_filtergraph", "") or ""))
+    target = getattr(v.st.intent, "loudness_target_lufs", None)
+    if target is None and chain_target:
+        target = float(chain_target.group(1))
+    if target is None:
+        target = float((eff.get("audio_rules") or {}).get("target_lufs", eff.get("target_lufs", -14.0)) or -14.0)
+    lufs, how = _dialogue_lufs(v)
+    v.st.metadata["dialogue_loudness"] = {"lufs": lufs, "target_lufs": target, "method": how}
+    if lufs is None or abs(lufs - target) <= LOUDNESS_TOLERANCE_LU:
+        return []
+    sev = "error" if finishing else "info"
+    return [_defect("LOUDNESS_MISSED", sev, "audio_engineer", 0.9, 0.0, v.s(v.end_frame), f"Dialogue measures {lufs:.1f} LUFS; the target is {target:.1f} LUFS (±{LOUDNESS_TOLERANCE_LU:g})",
+                    how, {"kind": "level_all", "gain_db": round(target - lufs, 1)})]
+
+
+def _dead_air_defects(v: DraftView, removing_silence: bool) -> list[dict[str, Any]]:
+    """Silent runs in the assembled dialogue (A1 as played, gaps count as silence), measured acoustically."""
+    import numpy as np
+
+    from bangonpro.ai_engine.department.editorial_pacing import ENERGY_WINDOW_SEC, SOUND_SUSTAIN_WINDOWS, _dialogue_envelope
+
+    clips = sorted(v.c.a1_clips, key=lambda c: c.timeline_start)
+    if not clips:
+        return []
+    pieces: list[Any] = []
+    cursor = 0
+    for c in clips:
+        cam = v.cam_of_media.get(c.media_ref or "")
+        info = _dialogue_envelope(v.st, cam) if cam else None
+        if info is None or info[2] != cam:
+            return []  # no audio to measure for this source: never guess
+        env, thr, _ = info
+        if c.timeline_start > cursor:
+            pieces.append(np.zeros(int(round((c.timeline_start - cursor) / v.fps / ENERGY_WINDOW_SEC)), dtype=bool))
+        a = int(round(c.in_frame / v.fps / ENERGY_WINDOW_SEC))
+        b = int(round((c.out_frame + 1) / v.fps / ENERGY_WINDOW_SEC))
+        pieces.append(env[max(0, a):max(0, b)] >= thr)
+        cursor = c.timeline_end_inclusive + 1
+    loud = np.concatenate(pieces) if pieces else np.zeros(0, dtype=bool)
+    sound = np.zeros_like(loud)
+    start = None
+    for i, val in enumerate(np.append(loud, False)):
+        if val and start is None:
+            start = i
+        elif not val and start is not None:
+            if i - start >= SOUND_SUSTAIN_WINDOWS:
+                sound[start:i] = True
+            start = None
+    out: list[dict[str, Any]] = []
+    runs: list[tuple[int, int]] = []
+    start = None
+    for i, val in enumerate(np.append(sound, True)):
+        if not val and start is None:
+            start = i
+        elif val and start is not None:
+            runs.append((start, i))
+            start = None
+    sev = "error" if removing_silence else "warning"
+    # Pauses the pacing plan kept on purpose (after a question, before a punchline, a reaction beat) are
+    # editorial choices, recorded with their reason; they are reported, not treated as accidental dead air.
+    # Under "cut all the silences" nothing is protected, so this never excuses a pause there.
+    protected = [p for p in ((v.st.metadata.get("rough_cut_decisions") or {}).get("pauses") or []) if p.get("protected")]
+
+    def deliberate(t0: float, t1: float, dur: float) -> dict[str, Any] | None:
+        if not protected:
+            return None
+        m = v.audio_master_at(int(round((t0 + t1) / 2 * v.fps)))
+        if m is None:
+            return None
+        return next((p for p in protected if float(p["start_sec"]) - 0.05 <= m <= float(p["end_sec"]) + 0.05 and float(p.get("kept_sec", 0.0)) + 0.15 >= dur), None)
+
+    for a, b in runs:
+        dur = (b - a) * ENERGY_WINDOW_SEC
+        t0, t1 = a * ENERGY_WINDOW_SEC, b * ENERGY_WINDOW_SEC
+        if a != 0 and dur > SILENCE_ERROR_SEC:
+            kept_on_purpose = deliberate(t0, t1, dur)
+            if kept_on_purpose is not None:
+                out.append(_defect("DELIBERATE_PAUSE", "info", "rough_cut", 0.9, round(t0, 3), round(t1, 3),
+                                   f"{dur:.2f}s pause kept on purpose ({str(kept_on_purpose.get('kind', 'pause')).replace('_', ' ')})", "pacing plan + dialogue energy"))
+                continue
+        if a == 0 and dur > OPENING_SILENCE_SEC:
+            out.append(_defect("OPENING_DEAD_AIR", sev, "rough_cut", 0.95, round(t0, 3), round(t1, 3), f"The edit opens on {dur:.2f}s of silence", "dialogue energy (acoustic)",
+                               {"kind": "trim_head", "end": round(t1 - 0.1, 3)}))
+        elif dur > SILENCE_ERROR_SEC:
+            out.append(_defect("RESIDUAL_DEAD_AIR", sev, "rough_cut", 0.93, round(t0, 3), round(t1, 3), f"{dur:.2f}s of silence remains in the edit", "dialogue energy (acoustic)",
+                               {"kind": "remove_range", "start": round(t0 + 0.1, 3), "end": round(t1 - 0.1, 3)}))
+    return out
+
+
+def _caption_drift_defects(v: DraftView) -> list[dict[str, Any]]:
+    """A caption must appear when its first word is spoken (within ±2 frames, on the edited timeline)."""
+    if not v.c.captions:
+        return []
+    from bangonpro.ai_engine.department import editorial_text as et
+
+    words = [(_norm(w.get("word") or w.get("text") or ""), float(w["start_sec"])) for s in v.st.transcript_segments if not getattr(s, "deleted", False) for w in et.segment_words(s)]
+    words = [w for w in words if w[0]]
+    out: list[dict[str, Any]] = []
+    for cap in v.c.captions:
+        first = next((_norm(t) for t in str(cap.get("text", "")).split() if _norm(t)), "")
+        if not first:
+            continue
+        t_cap = cap["in_frame"] / v.fps
+        best = None
+        for text, m in words:
+            if text != first:
+                continue
+            t = v.timeline_of_master(m)
+            if t is not None and abs(t - t_cap) <= 3.0 and (best is None or abs(t - t_cap) < abs(best - t_cap)):
+                best = t
+        if best is not None and abs(best - t_cap) * v.fps > CAPTION_DRIFT_FRAMES + 1e-6:
+            out.append(_defect("CAPTION_DRIFT", "error", "captions", 0.9, round(t_cap, 3), v.s(cap["out_frame"] + 1),
+                               f"Caption '{str(cap.get('text', ''))[:40]}' appears {t_cap - best:+.2f}s from its first word", "transcript word timing on the edited timeline",
+                               {"kind": "retime_caption", "caption_id": cap.get("caption_id"), "frames": -round((t_cap - best) * v.fps)}))
+    return out
 
 
 def _gain(c: CompiledClip) -> float | None:
@@ -430,6 +700,16 @@ def fix_ops(v: DraftView, defect: dict[str, Any]) -> list[dict[str, Any]]:
         if c is None or prev is None or prev.track_id != "V1" or prev.timeline_end_inclusive + 1 != c.timeline_start:
             return []
         return [{"type": "delete_clip", "clip_id": c.clip_id}, {"type": "trim_clip", "clip_id": prev.clip_id, "params": {"out_frame": prev.out_frame + c.duration_frames}}]
+    if kind in ("remove_range", "trim_head"):
+        # V1.8: linked removal on every track (the compound tool keeps picture, dialogue and captions together)
+        start = 0.0 if kind == "trim_head" else float(fx["start"])
+        end = float(fx["end"])
+        return remove_range_ops(v, start, end) if end - start >= 1.0 / v.fps else []
+    if kind == "join":
+        prev, nxt = v.clip(fx["clip_id"]), v.clip(fx["next"])
+        if prev is None or nxt is None or prev.media_ref != nxt.media_ref or nxt.in_frame != prev.out_frame + 1:
+            return []
+        return [{"type": "delete_clip", "clip_id": nxt.clip_id}, {"type": "trim_clip", "clip_id": prev.clip_id, "params": {"out_frame": nxt.out_frame}}]
     if kind == "fill_gap":
         prev = max((c for c in v.c.v1_clips if c.timeline_end_inclusive + 1 <= fx["start"]), key=lambda c: c.timeline_start, default=None)
         if prev is None or prev.timeline_end_inclusive + 1 != fx["start"]:
@@ -470,4 +750,4 @@ def fix_ops(v: DraftView, defect: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-__all__ = ["DraftView", "check_draft", "fix_ops", "place_asset_ops", "remove_range_ops", "switch_camera_ops"]
+__all__ = ["BLOCKING_CODES", "DraftView", "check_draft", "fix_ops", "place_asset_ops", "remove_range_ops", "switch_camera_ops"]

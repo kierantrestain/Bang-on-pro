@@ -41,6 +41,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from talking_head import generate_talking_head
 
 
+def _finished(status: str, doc: dict) -> bool:
+    """The job finished with a draft and no agent failed.
+
+    V1.8: QC findings on the emitted timeline alone may hold the status at ``completed_with_errors``
+    (they are listed in ``qc_blocked``). That is still a finished, editable draft; an agent failure is not.
+    """
+    if status == "draft_ready":
+        return True
+    failed = [a for a, r in (doc.get("agents") or {}).items() if r.get("status") == "failed"]
+    return status == "completed_with_errors" and bool(doc.get("qc_blocked")) and not failed
+
+
 def _make_reference_video(path: Path, *, style: str) -> Path:
     """Create a short synthetic reference video with distinct cuts, colour, and loudness."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -197,8 +209,8 @@ def test_reference_style_analysis_cache_cli_and_measurable_edit_impact(tmp_path:
     )
     job_slow.run()
 
-    assert job_fast.doc["status"] == "draft_ready"
-    assert job_slow.doc["status"] == "draft_ready"
+    assert _finished(job_fast.doc["status"], job_fast.doc), job_fast.doc.get("qc_blocked")
+    assert _finished(job_slow.doc["status"], job_slow.doc), job_slow.doc.get("qc_blocked")
 
     k_fast = Path(job_fast.doc["artifacts"]["kdenlive_project"])
     k_slow = Path(job_slow.doc["artifacts"]["kdenlive_project"])
@@ -275,7 +287,7 @@ def test_intelligent_motion_graphics_all_types_animated_and_rendered(tmp_path: P
         options=JobOptions(mode="full_production_draft", episode_title="Motion Graphics Demo"),
     )
     job.run()
-    assert job.doc["status"] == "draft_ready"
+    assert _finished(job.doc["status"], job.doc), job.doc.get("qc_blocked")
 
     gfx_report = json.loads((Path(job.dir) / "draft" / "graphics_report.json").read_text(encoding="utf-8"))
     kinds = {g["kind"] for g in gfx_report["graphics"]}

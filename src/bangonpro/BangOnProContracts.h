@@ -29,6 +29,9 @@ struct FrameRange
     int timelineStart = 0;
     int fpsNum = 25;
     int fpsDen = 1;
+    // V1.8: true when the command stated the timebase of its frame numbers (fps_num in frame_range).
+    // Only then may the live bridge convert them to the project's rate; an unstated rate is never guessed.
+    bool fpsExplicit = false;
 };
 
 struct TimelineOperation

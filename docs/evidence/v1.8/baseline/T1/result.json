@@ -1,0 +1,105 @@
+{
+  "title": "T1 \u2014 cut all the silences (baseline: v1.7 code (1dc5f3dc9))",
+  "brief": "cut all the silences",
+  "source": "FX3_20261107_7580.MP4",
+  "project": "seq_main_draft.kdenlive",
+  "job": "t1_baseline",
+  "commit": "78f4f7133",
+  "independent_words": 180,
+  "timeline": "1920x1080 @ 25/1, 83.200s",
+  "label": "baseline: v1.7 code (1dc5f3dc9)",
+  "summary": {
+    "passed": false,
+    "applicable": 9,
+    "failed": [
+      "T1.1",
+      "T1.2",
+      "T1.3",
+      "T1.3b",
+      "T1.3c",
+      "T1.6"
+    ]
+  },
+  "checks": [
+    {
+      "id": "T1.1",
+      "name": "Sequence matches the source's resolution and exact frame rate",
+      "passed": false,
+      "value": "1920x1080 @ 25/1",
+      "threshold": "3840x2160 @ 60000/1001",
+      "detail": ""
+    },
+    {
+      "id": "T1.2",
+      "name": "First clip starts within 0.15 s of the first spoken word",
+      "passed": false,
+      "value": 15.13,
+      "threshold": "0..0.15",
+      "detail": "first word 'YouTube' starts 15.130s into the edit"
+    },
+    {
+      "id": "T1.3",
+      "name": "No pause longer than 0.35 s remains (silence between words)",
+      "passed": false,
+      "value": 2.85,
+      "threshold": 0.35,
+      "detail": "2 silent pause(s) over the limit; longest: 2.85s at 0:00.00 (start), 0.70s at 0:19.61 (after 'Netflix.'); 5 gap(s) over 0.35 s hold audible non-speech sound: 0.43s at 0:29.94 (after 'again.'), 0.57s at 0:41.70 (after 'means.'), 0.49s at 0:49.84 (after 'snacks.'), 0.40s at 1:13.84 (after 'week.'), 0.49s at 1:21.01 (after 'dropouts.')"
+    },
+    {
+      "id": "T1.3b",
+      "name": "No silent stretch longer than 0.35 s in the assembled dialogue (acoustic)",
+      "passed": false,
+      "value": 3.08,
+      "threshold": 0.35,
+      "detail": "threshold -64.9 dBFS; longest silent run ends at 0:10.49"
+    },
+    {
+      "id": "T1.3c",
+      "name": "No word clipped at a cut",
+      "passed": false,
+      "value": 4,
+      "threshold": 0,
+      "detail": "clipped: '.8' @0:37.48, 'everything' @0:38.86, 'multiple' @1:14.53, 'fine.' @1:29.58; padding at cuts min 0.070s, median 0.250s"
+    },
+    {
+      "id": "T1.4",
+      "name": "No gaps or black frames between clips",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": ""
+    },
+    {
+      "id": "T1.5",
+      "name": "Audio and video clip lists are identical",
+      "passed": true,
+      "value": "V 10 / A 10",
+      "threshold": "identical",
+      "detail": ""
+    },
+    {
+      "id": "T1.6",
+      "name": "Every edit point removes time",
+      "passed": false,
+      "value": 7,
+      "threshold": 0,
+      "detail": "9 edit point(s); split at 0:05.84, split at 0:07.64, split at 0:32.32, split at 0:33.44, split at 0:52.12, split at 1:07.08"
+    },
+    {
+      "id": "T1.7",
+      "name": "Captions line up with the words within \u00b12 frames",
+      "passed": null,
+      "value": null,
+      "threshold": 2,
+      "detail": "no captions in this job"
+    },
+    {
+      "id": "T1.8",
+      "name": "Planned duration = actual duration \u00b1 1 frame",
+      "passed": true,
+      "value": 83.2,
+      "threshold": 83.2,
+      "detail": "planned 2080 frames at 25/1; timeline 2080 frames at 25/1"
+    }
+  ]
+}

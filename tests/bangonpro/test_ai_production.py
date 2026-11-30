@@ -661,8 +661,10 @@ def test_end_to_end_4cam_pipeline_and_melt_render(
     render_probe = probe_media_file(rendered_mp4)
     assert render_probe["video_codec"] == "h264"
     assert render_probe["audio_codec"] == "aac"
-    assert render_probe["width"] == 1920
-    assert render_probe["height"] == 1080
+    # V1.8: the sequence keeps the footage's native size and majority frame rate (640x360 cameras are no
+    # longer upscaled to the profile's 1920x1080; the 30 fps guest camera is conformed to the 25 fps majority).
+    assert (render_probe["width"], render_probe["height"]) == (640, 360)
+    assert (state.fps_num, state.fps_den) == (25, 1)
     assert abs(render_probe["duration_sec"] - edited_dur) <= 0.6
 
     vol_proc = subprocess.run(

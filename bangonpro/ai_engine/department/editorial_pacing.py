@@ -110,6 +110,11 @@ def resolve_pacing_rules(state: ProjectAnalysisState) -> dict[str, Any]:
     pacing = brief["directives"].get("pacing", "natural")
     rules["brief_pacing"] = pacing
     rules["keep_every_word"] = bool(brief["directives"].get("keep_every_word"))
+    # V1.8: an explicit "cut all the silences" removes every pause (a natural-pause request still wins).
+    rules["remove_all_silence"] = bool(brief["directives"].get("remove_all_silence")) and not (brief["directives"].get("loose") or brief["directives"].get("keep_natural_pauses"))
+    if rules["remove_all_silence"]:
+        rules["pause_policy"] = "remove"
+        rules["keep_padding_sec"] = min(float(rules.get("keep_padding_sec", 0.2)), 0.1)
     if pacing == "tight":
         for k in ("natural_pause_sec", "turn_pause_sec"):
             rules[k] = float(rules[k]) * 0.6
@@ -204,6 +209,192 @@ def _silent_subgaps(gap: tuple[float, float], evidence: list[tuple[float, float,
     if e0 > cur:
         out.append((cur, e0))
     return [g for g in out if g[1] - g[0] > 1e-3]
+
+
+ENERGY_WINDOW_SEC = 0.01
+SOUND_ABOVE_FLOOR_DB = 6.0  # sound = sustained energy at least this far above the room-tone floor
+SOUND_SUSTAIN_WINDOWS = 3  # 30 ms: a click is not speech
+WORD_SEARCH_SEC = 0.20  # ASR word edges are typically within ±200 ms of the acoustic edges
+
+
+def _dialogue_envelope(state: ProjectAnalysisState, cam: str | None = None) -> tuple[Any, float, str] | None:
+    """10 ms dB envelope of a camera's audio (its own clock), the sound threshold and the camera id.
+
+    Without ``cam`` the dialogue master (the sync reference) is used. The envelope is cached in the
+    transient PCM cache (never serialised). ``None`` when there is no audio to measure, in which case
+    word timings are used as they are.
+    """
+    import numpy as np
+
+    sync = state.sync_result
+    if cam is None:
+        cam = sync.reference_camera_id if sync is not None and sync.reference_camera_id in state.media_assets else None
+    if cam is None or cam not in state.media_assets or state.media_assets[cam].audio_codec is None:
+        cam = next((c for c, a in state.media_assets.items() if a.audio_codec is not None), None)
+    if cam is None:
+        return None
+    key = f"_envelope_db:{cam}"
+    env = state.audio_pcm_cache.get(key)
+    if env is None:
+        pcm = state.audio_pcm_cache.get(cam)
+        if pcm is None:
+            try:
+                from bangonpro.ai_engine.agents.ingest_sync import extract_mono_pcm
+
+                pcm = extract_mono_pcm(state.media_assets[cam].file_path, sample_rate=state.audio_sample_rate)
+            except (OSError, RuntimeError, ValueError):
+                return None
+        n = max(1, int(state.audio_sample_rate * ENERGY_WINDOW_SEC))
+        nwin = len(pcm) // n
+        if nwin == 0:
+            return None
+        # chunked float32: an hour of 16 kHz audio never needs a second full-size copy in memory
+        env = np.empty(nwin, dtype=np.float32)
+        step = 65536
+        for w0 in range(0, nwin, step):
+            w1 = min(nwin, w0 + step)
+            blk = np.asarray(pcm[w0 * n:w1 * n], dtype=np.float32).reshape(-1, n)
+            env[w0:w1] = 20.0 * np.log10(np.sqrt(np.mean(blk * blk, axis=1)) + 1e-12)
+        state.audio_pcm_cache[key] = env
+    floor = float(np.percentile(env, 10))
+    speech = float(np.percentile(env, 90))
+    thr = min(floor + SOUND_ABOVE_FLOOR_DB, speech - 10.0)
+    return env, thr, cam
+
+
+def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
+    """Timed words with their edges moved to where the sound actually starts and stops (master clock).
+
+    Each word's start is searched up to 200 ms either side of the ASR edge for the first sustained
+    sound, and its end for the last, without crossing a neighbouring word. A word whose span holds no
+    sustained sound keeps its ASR timing. This is what makes a cut land in real silence rather than in
+    the breath of room tone ASR attaches to a word, or in the soft onset it misses.
+    """
+    import numpy as np
+
+    raw: list[tuple[float, float]] = sorted(
+        (float(w["start_sec"]), float(w["end_sec"])) for s in state.transcript_segments for w in et.segment_words(s) if w["end_sec"] > w["start_sec"]
+    )
+    if not raw:
+        return []
+    env_info = _dialogue_envelope(state)
+    if env_info is None:
+        return raw
+    env, thr, cam = env_info
+    loud = env >= thr
+    # sustained sound: runs of at least SOUND_SUSTAIN_WINDOWS loud windows
+    sustained = np.zeros_like(loud)
+    run_start = None
+    for i, v in enumerate(np.append(loud, False)):
+        if v and run_start is None:
+            run_start = i
+        elif not v and run_start is not None:
+            if i - run_start >= SOUND_SUSTAIN_WINDOWS:
+                sustained[run_start:i] = True
+            run_start = None
+    sync = state.sync_result
+    to_cam = (lambda t: sync.source_time(cam, t)) if sync is not None else (lambda t: t)
+    offset = to_cam(0.0)
+    out: list[tuple[float, float]] = []
+    for k, (s, e) in enumerate(raw):
+        lo = max(s - WORD_SEARCH_SEC, out[-1][1] if out else 0.0)
+        hi = min(e + WORD_SEARCH_SEC, raw[k + 1][0] if k + 1 < len(raw) else e + WORD_SEARCH_SEC)
+        a = max(0, int((to_cam(lo)) / ENERGY_WINDOW_SEC))
+        b = min(len(sustained), int(np.ceil(to_cam(hi) / ENERGY_WINDOW_SEC)))
+        idx = np.flatnonzero(sustained[a:b]) if b > a else np.array([], dtype=int)
+        if idx.size == 0:
+            out.append((s, e))
+            continue
+        # Keep only the sound runs that overlap the ASR span: a breath that ends before the word or a
+        # sound that starts after it is not part of the word.
+        cam_s, cam_e = to_cam(s), to_cam(e)
+        runs: list[tuple[int, int]] = []
+        r0 = prev = None
+        for j in idx:
+            j = a + int(j)
+            if r0 is None:
+                r0 = prev = j
+            elif j == prev + 1:
+                prev = j
+            else:
+                runs.append((r0, prev))
+                r0 = prev = j
+        if r0 is not None:
+            runs.append((r0, prev))
+        def _ov(r: tuple[int, int], a0: float, a1: float) -> float:
+            # judged on the run's true extent: the search window may have cut it short
+            r0, r1 = r
+            while r0 > 0 and sustained[r0 - 1]:
+                r0 -= 1
+            while r1 + 1 < len(sustained) and sustained[r1 + 1]:
+                r1 += 1
+            return max(0.0, min((r1 + 1) * ENERGY_WINDOW_SEC, a1) - max(r0 * ENERGY_WINDOW_SEC, a0))
+
+        prev_span = (to_cam(raw[k - 1][0]), to_cam(raw[k - 1][1])) if k > 0 else None
+        next_span = (to_cam(raw[k + 1][0]), to_cam(raw[k + 1][1])) if k + 1 < len(raw) else None
+        # a run straddling two words' ASR spans belongs to the word it overlaps most (ASR often misplaces
+        # the boundary between two words by a few hundred ms)
+        mine = [
+            r for r in runs
+            if (r[1] + 1) * ENERGY_WINDOW_SEC > cam_s - 0.02 and r[0] * ENERGY_WINDOW_SEC < cam_e + 0.02
+            and not (_ov(r, cam_s, cam_e) < 0.3 * (cam_e - cam_s) and (
+                (prev_span and _ov(r, *prev_span) > _ov(r, cam_s, cam_e)) or (next_span and _ov(r, *next_span) > _ov(r, cam_s, cam_e))))
+        ]
+        if not mine:
+            out.append((s, e))
+            continue
+        i0, i1 = mine[0][0], mine[-1][1]
+        # Sound running past the search edge belongs to the word: follow it (up to 0.3 s more), but never
+        # into the neighbouring word's ASR span.
+        prev_end = out[-1][1] if out else 0.0
+        nxt = raw[k + 1][0] if k + 1 < len(raw) else float("inf")
+        if i0 == a:
+            while i0 > 0 and sustained[i0 - 1] and (a - (i0 - 1)) * ENERGY_WINDOW_SEC <= 0.3 and (i0 - 1) * ENERGY_WINDOW_SEC - offset > prev_end:
+                i0 -= 1
+        if i1 == b - 1:
+            while i1 + 1 < len(sustained) and sustained[i1 + 1] and ((i1 + 1) - (b - 1)) * ENERGY_WINDOW_SEC <= 0.3 and (i1 + 2) * ENERGY_WINDOW_SEC - offset < nxt:
+                i1 += 1
+        s2 = i0 * ENERGY_WINDOW_SEC - offset
+        e2 = (i1 + 1) * ENERGY_WINDOW_SEC - offset
+        out.append((max(prev_end, min(s2, e)), min(nxt, max(e2, s2 + ENERGY_WINDOW_SEC))))
+    return out
+
+
+def acoustic_word_map(state: ProjectAnalysisState) -> dict[tuple[float, float], tuple[float, float]]:
+    """ASR (start, end) -> measured (start, end) for every timed word (identity when there is no audio)."""
+    raw = sorted(
+        (float(w["start_sec"]), float(w["end_sec"])) for s in state.transcript_segments for w in et.segment_words(s) if w["end_sec"] > w["start_sec"]
+    )
+    return dict(zip(raw, refined_words(state), strict=False))
+
+
+def _word_gaps(state: ProjectAnalysisState, lo: float, hi: float, words: list[tuple[float, float]] | None = None) -> list[tuple[float, float]] | None:
+    """Silent gaps between timed words inside ``[lo, hi]`` (audible non-speech activity still blocks a cut).
+
+    Returns ``None`` when the transcript carries no word timings (a VAD-only transcript), so the caller
+    falls back to the silence detector's intervals.
+    """
+    regs: list[tuple[float, float]] = list(words) if words is not None else [
+        (float(w["start_sec"]), float(w["end_sec"])) for s in state.transcript_segments for w in et.segment_words(s) if w["end_sec"] > w["start_sec"]
+    ]
+    if not regs:
+        return None
+    for ev in state.metadata.get("nonspeech_activity", []) or []:
+        if float(ev.get("end_sec", 0)) > float(ev.get("start_sec", 0)):
+            regs.append((float(ev["start_sec"]), float(ev["end_sec"])))
+    regs.sort()
+    merged: list[list[float]] = []
+    for s, e in regs:
+        if merged and s <= merged[-1][1] + 1e-6:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    gaps = []
+    for (_, e0), (s1, _) in zip(merged, merged[1:]):
+        a, b = max(lo, e0), min(hi, s1)
+        if b - a > 1e-3:
+            gaps.append((a, b))
+    return gaps
 
 
 def _moments(state: ProjectAnalysisState) -> list[dict[str, Any]]:
@@ -461,6 +652,22 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
                     cand = max(cand, min(range_end, ev_in[-1][1] + max(guard, keep_pad * 0.5)))
                 if cand > start_bound + 0.5:
                     end_bound = cand
+        # V1.8: removing silence always trims the dead air before the first and after the last word,
+        # whether or not a setup delay was detected (the edit never opens on seconds of room tone).
+        # Word edges are measured acoustically, so the padding is real padding, not ASR slack.
+        acoustic_words = [w for w in refined_words(state) if w[1] > range_start and w[0] < range_end]
+        first_s = acoustic_words[0][0] if acoustic_words else (ev_in[0][0] if ev_in else None)
+        last_e = acoustic_words[-1][1] if acoustic_words else (ev_in[-1][1] if ev_in else None)
+        if first_s is not None and last_e is not None:
+            head = max(range_start, first_s - max(guard, keep_pad))
+            tail = min(range_end, last_e + max(guard, keep_pad))
+            if tail > head + 0.5:
+                start_bound = max(start_bound, head)
+                # With measured word edges the acoustic tail is authoritative: the silence detector's
+                # trailing-silence start can fall inside the last word's decay and clip it.
+                end_bound = tail if acoustic_words else min(end_bound, tail)
+    else:
+        acoustic_words = []
     plan = PacingPlan(kept=[], rules=rules, start_bound=start_bound, end_bound=end_bound)
     if end_bound <= start_bound + 0.25:
         plan.kept = [TimeInterval(round(range_start, 4), round(max(range_start + 0.5, range_end), 4), "kept_full")]
@@ -470,38 +677,46 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
     index = SegmentIndex(state.transcript_segments)
     cuts: list[dict[str, Any]] = []
     if remove_silence:
-        for iv in state.silence_intervals:
-            if iv.label != "silence":
-                continue
-            lo, hi = max(start_bound, iv.start_sec), min(end_bound, iv.end_sec)
-            if hi - lo <= 0.15:
-                continue
-            for g in _silent_subgaps((lo, hi), evidence):
-                dur = g[1] - g[0]
-                kind, reasons = classify_gap(g, state, moments, rules, index)
-                keep = _target_keep(kind, rules, dur)
-                if rules["pause_policy"] == "remove":
-                    min_saving = 0.15
-                else:
-                    min_saving = float(rules["min_pause_saving_sec"])
-                lead = max(guard, keep * 0.55)
-                tail = max(guard, keep - lead, guard)
-                cut_s, cut_e = g[0] + lead, g[1] - tail
-                protected = kind in PROTECTED_KINDS and rules["pause_policy"] != "remove"
-                decided_cut = (cut_e - cut_s) >= min_saving and rules["pause_policy"] != "keep"
-                plan.pauses.append(
-                    {
-                        "start_sec": round(g[0], 4),
-                        "end_sec": round(g[1], 4),
-                        "kind": kind,
-                        "protected": protected,
-                        "original_sec": round(dur, 3),
-                        "kept_sec": round(dur - (cut_e - cut_s) if decided_cut else dur, 3),
-                        "reasons": reasons,
-                    }
-                )
-                if decided_cut:
-                    cuts.append({"start_sec": round(cut_s, 4), "end_sec": round(cut_e, 4), "kind": f"pause:{kind}", "reason": "; ".join(reasons)})
+        candidates: list[tuple[float, float]] = []
+        word_gaps = _word_gaps(state, start_bound, end_bound, acoustic_words or None) if rules.get("remove_all_silence") else None
+        if word_gaps is not None:
+            # V1.8 remove-all: every pause between words is a candidate, including pauses inside one
+            # ASR segment (segment evidence would otherwise hide them from the silence detector).
+            candidates = word_gaps
+        else:
+            for iv in state.silence_intervals:
+                if iv.label != "silence":
+                    continue
+                lo, hi = max(start_bound, iv.start_sec), min(end_bound, iv.end_sec)
+                if hi - lo <= 0.15:
+                    continue
+                candidates += _silent_subgaps((lo, hi), evidence)
+        for g in candidates:
+            dur = g[1] - g[0]
+            kind, reasons = classify_gap(g, state, moments, rules, index)
+            keep = _target_keep(kind, rules, dur)
+            if rules["pause_policy"] == "remove":
+                min_saving = 0.15
+            else:
+                min_saving = float(rules["min_pause_saving_sec"])
+            lead = max(guard, keep * 0.55)
+            tail = max(guard, keep - lead, guard)
+            cut_s, cut_e = g[0] + lead, g[1] - tail
+            protected = kind in PROTECTED_KINDS and rules["pause_policy"] != "remove"
+            decided_cut = (cut_e - cut_s) >= min_saving and rules["pause_policy"] != "keep"
+            plan.pauses.append(
+                {
+                    "start_sec": round(g[0], 4),
+                    "end_sec": round(g[1], 4),
+                    "kind": kind,
+                    "protected": protected,
+                    "original_sec": round(dur, 3),
+                    "kept_sec": round(dur - (cut_e - cut_s) if decided_cut else dur, 3),
+                    "reasons": reasons,
+                }
+            )
+            if decided_cut:
+                cuts.append({"start_sec": round(cut_s, 4), "end_sec": round(cut_e, 4), "kind": f"pause:{kind}", "reason": "; ".join(reasons)})
     if excise_interruptions:
         for iv in state.interruption_intervals or []:
             lo = max(start_bound, iv.start_sec + keep_pad)

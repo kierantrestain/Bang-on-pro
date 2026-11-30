@@ -1,0 +1,276 @@
+# SPDX-FileCopyrightText: 2026 Bang On Pro Contributors
+# SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
+"""V1.8 Phase 1 gates that run without the FX3 footage.
+
+* T5 — QC catches seeded faults on a real (synthetic-media) timeline, each with a timecode.
+* Timebase — a sequence takes the source's exact rational rate and size; the profile's 25 fps is a fallback.
+* Pacing — "cut all the silences" removes every pause and trims the head and tail; natural pauses stay
+  natural when asked; word edges come from the audio.
+* Rough cut — consecutive same-camera shots with nothing removed between them become one clip.
+
+T1 on the real FX3 clip runs through ``tests/bangonpro/acceptance/run_acceptance.py`` (it needs the
+footage and the Whisper model) and its evidence is committed under ``docs/evidence/v1.8``.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from bangonpro.ai_engine.commands import TimelineCommandBuilder
+from bangonpro.ai_engine.department.draft_qc import DraftView, check_draft
+from bangonpro.ai_engine.project_builder import compile_command_batches
+from bangonpro.ai_engine.state import MediaAsset, ProductionIntent, ProjectAnalysisState, SyncResult, TranscriptSegment, snap_fps_rational
+from bangonpro.show_profiles.loader import load_show_profile
+
+FFMPEG = shutil.which("ffmpeg")
+FPS = (30000, 1001)
+WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima"]
+
+
+def _profile() -> dict:
+    return load_show_profile("youtube_talking_head")
+
+
+def _make_media(path: Path) -> None:
+    """24 s of 640x360 @ 29.97 with a speech-like tone everywhere except a 2 s silence at 8-10 s."""
+    subprocess.run(
+        [FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001:duration=24",
+         "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=24",
+         "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.0005:sample_rate=48000:duration=24",
+         "-filter_complex", "[1:a]volume='if(between(t,8,10),0,0.5)':eval=frame[t];[t][2:a]amix=inputs=2:normalize=0[a]",
+         "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)],
+        check=True, timeout=120,
+    )
+
+
+def _state(tmp: Path, media: Path, *, remove_silence: bool = True) -> ProjectAnalysisState:
+    intent = ProductionIntent(raw_instruction="cut all the silences")
+    intent.remove_silence = remove_silence
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir=str(tmp), instruction="cut all the silences", intent=intent)
+    st.media_assets["cam"] = MediaAsset(media_ref="media_cam", camera_id="cam", camera_role="wide", speaker_label="Presenter", file_path=str(media), sha256="0" * 64,
+                                        file_size_bytes=media.stat().st_size, duration_sec=24.0, width=640, height=360, fps_num=FPS[0], fps_den=FPS[1],
+                                        video_codec="h264", audio_codec="aac", audio_sample_rate=48000, audio_channels=1)
+    st.sync_result = SyncResult(reference_camera_id="cam", method="test", sample_rate=16000, common_duration_sec=24.0)
+    st.conform_sequence_to_media_assets()
+    words = [{"word": w, "start_sec": 12.0 + i * 0.5, "end_sec": 12.0 + i * 0.5 + 0.4} for i, w in enumerate(WORDS)]
+    st.transcript_segments = [TranscriptSegment(segment_id="seg_1", start_sec=12.0, end_sec=18.0, speaker_id="Presenter", camera_id="cam", text=" ".join(WORDS),
+                                                confidence=0.95, is_low_confidence=False, energy_db=-20.0, backend="faster_whisper", is_neural_inference=True,
+                                                transcript_quality="neural_asr", words=words)]
+    return st
+
+
+def _f(sec: float) -> int:
+    return int(round(sec * FPS[0] / FPS[1]))
+
+
+def _measure_lufs(media: Path) -> float:
+    res = subprocess.run([FFMPEG, "-hide_banner", "-nostats", "-i", str(media), "-af", "ebur128", "-f", "null", "-"], capture_output=True, text=True, timeout=120)
+    import re
+
+    return float(re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", res.stderr)[-1])
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is required to build the seeded media")
+def test_t5_qc_catches_every_seeded_fault_with_a_timecode(tmp_path: Path) -> None:
+    media = tmp_path / "seeded.mp4"
+    _make_media(media)
+    st = _state(tmp_path, media)
+    st.intent.loudness_target_lufs = round(_measure_lufs(media), 1)  # the unprocessed source is on target
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="seeded",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "T5", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    # clip A: 0-6 s; clip B: 6-12 s (holds the 2 s silence) after a ONE-FRAME gap; clip C: 12-18 s with
+    # the dialogue slipped THREE frames late against the picture.
+    a_len = _f(6.0)
+    b_start = a_len + 1
+    c_start = b_start + _f(6.0)
+    for tid, stream, slip in (("V1", "video", 0), ("A1", "audio", 3)):
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"a_{tid}", track_id=tid, in_frame=0, out_frame=a_len - 1, timeline_start=0, params={"stream": stream})
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"b_{tid}", track_id=tid, in_frame=_f(6.0), out_frame=_f(12.0) - 1, timeline_start=b_start, params={"stream": stream})
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"c_{tid}", track_id=tid, in_frame=_f(12.0) + slip, out_frame=_f(18.0) - 1 + slip, timeline_start=c_start, params={"stream": stream})
+    # caption for "hotel" (spoken at 15.5 s source) shown ONE SECOND late
+    hotel_tl = c_start + _f(15.5 - 12.0)
+    b.add_operation("add_caption", clip_id="cap_hotel", track_id="V1", in_frame=hotel_tl + _f(1.0), out_frame=hotel_tl + _f(2.0), params={"text": "hotel india"})
+    compiled = compile_command_batches([b.build()])
+    for c in compiled.a1_clips:  # dialogue 10 dB too quiet
+        c.filters.append({"kdenlive_id": "volume", "properties": {"level": -10.0}})
+    st.metadata["planned_total_frames"] = [compiled.total_frames + 30, FPS[0], FPS[1]]  # plan and timeline disagree
+
+    defects = check_draft(DraftView(st, compiled))
+    by_code: dict[str, list[dict]] = {}
+    for d in defects:
+        by_code.setdefault(d["code"], []).append(d)
+    errors = {c for c, ds in by_code.items() if any(d["severity"] == "error" for d in ds)}
+    report = {c: [(d["severity"], d["start"], d["message"]) for d in ds] for c, ds in by_code.items()}
+
+    assert "ACCIDENTAL_GAP" in errors, report
+    gap = by_code["ACCIDENTAL_GAP"][0]
+    assert abs(gap["start"] - a_len * FPS[1] / FPS[0]) < 0.05
+
+    assert "RESIDUAL_DEAD_AIR" in errors, report
+    silence = by_code["RESIDUAL_DEAD_AIR"][0]
+    assert 1.8 <= silence["end"] - silence["start"] <= 2.3, silence
+    assert abs(silence["start"] - (b_start + _f(2.0)) * FPS[1] / FPS[0]) < 0.15, silence  # 8 s source = 2 s into clip B
+
+    assert "AV_DESYNC" in errors, report
+    assert abs(by_code["AV_DESYNC"][0]["start"] - c_start * FPS[1] / FPS[0]) < 0.05
+
+    assert "CAPTION_DRIFT" in errors, report
+    import re
+
+    drift = float(re.search(r"appears ([+-]\d+\.\d+)s", by_code["CAPTION_DRIFT"][0]["message"]).group(1))
+    assert 0.95 <= drift <= 1.2, report  # 1 s late against the dialogue as heard (that clip is also slipped 3 frames)
+
+    assert "LOUDNESS_MISSED" in errors, report
+    assert "DURATION_MISMATCH" in errors, report
+    for code in ("ACCIDENTAL_GAP", "RESIDUAL_DEAD_AIR", "AV_DESYNC", "CAPTION_DRIFT", "LOUDNESS_MISSED", "DURATION_MISMATCH"):
+        assert all(isinstance(d["start"], float) and d["end"] >= d["start"] for d in by_code[code]), code
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is required to build the seeded media")
+def test_t5_clean_timeline_passes_and_empty_edit_point_is_caught(tmp_path: Path) -> None:
+    media = tmp_path / "clean.mp4"
+    _make_media(media)
+    st = _state(tmp_path, media)
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="clean",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "clean", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    # 12-15 s then 15-18 s of the same source: one continuous take split for no reason
+    for tid, stream in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"x_{tid}", track_id=tid, in_frame=_f(12.0), out_frame=_f(15.0) - 1, timeline_start=0, params={"stream": stream})
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"y_{tid}", track_id=tid, in_frame=_f(15.0), out_frame=_f(18.0) - 1, timeline_start=_f(15.0) - _f(12.0), params={"stream": stream})
+    compiled = compile_command_batches([b.build()])
+    codes = {d["code"]: d for d in check_draft(DraftView(st, compiled)) if d["severity"] == "error"}
+    assert set(codes) == {"EMPTY_EDIT_POINT"}, codes
+    assert codes["EMPTY_EDIT_POINT"]["fix"]["kind"] == "join"
+
+
+def test_frame_rate_not_source_is_an_error(tmp_path: Path) -> None:
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir=str(tmp_path))
+    st.metadata["sequence_conform"] = {"fps_rational": "60000/1001"}
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="fps",
+                               requires_approval=False, fps_num=25, fps_den=1)
+    b.add_operation("create_sequence", params={"profile_id": "x", "display_name": "x", "width": 1920, "height": 1080, "fps_num": 25, "fps_den": 1})
+    compiled = compile_command_batches([b.build()])
+    codes = {d["code"] for d in check_draft(DraftView(st, compiled))}
+    assert "FRAME_RATE_NOT_SOURCE" in codes
+
+
+# ---------------------------------------------------------------------- timebase
+def test_snap_fps_rational_gives_exact_broadcast_rates() -> None:
+    assert snap_fps_rational(5994, 100) == (60000, 1001)
+    assert snap_fps_rational(2997, 100) == (30000, 1001)
+    assert snap_fps_rational(25, 1) == (25, 1)
+    assert snap_fps_rational(60000, 1001) == (60000, 1001)
+    assert snap_fps_rational(2400, 100) == (24, 1)
+
+
+def test_sequence_conforms_to_source_rate_and_size(tmp_path: Path) -> None:
+    st = ProjectAnalysisState(project_id="p", sequence_id="s", profile=_profile(), output_dir=str(tmp_path))
+    assert (st.fps_num, st.fps_den) == (25, 1)  # the profile default before any footage is seen
+    rep = st.conform_sequence_to_source([{"camera_id": "cam_main", "fps_num": 60000, "fps_den": 1001, "width": 3840, "height": 2160, "role": "wide"}])
+    assert (st.fps_num, st.fps_den) == (60000, 1001)
+    assert (st.profile["video_spec"]["width"], st.profile["video_spec"]["height"]) == (3840, 2160)
+    assert rep["changed"] and rep["fps_rational"] == "60000/1001"
+    assert st.sec_to_frame(14.9) == round(14.9 * 60000 / 1001)
+    again = st.conform_sequence_to_source([{"camera_id": "cam_main", "fps_num": 60000, "fps_den": 1001, "width": 3840, "height": 2160}])
+    assert not again["changed"]
+
+
+def test_conform_keeps_a_deliberate_vertical_output_shape(tmp_path: Path) -> None:
+    prof = _profile()
+    prof["video_spec"]["width"], prof["video_spec"]["height"] = 1080, 1920
+    st = ProjectAnalysisState(project_id="p", sequence_id="s", profile=prof, output_dir=str(tmp_path))
+    rep = st.conform_sequence_to_source([{"camera_id": "c", "fps_num": 30000, "fps_den": 1001, "width": 1920, "height": 1080}])
+    assert (st.fps_num, st.fps_den) == (30000, 1001)
+    assert (st.profile["video_spec"]["width"], st.profile["video_spec"]["height"]) == (1080, 1920)
+    assert rep["output_shape_kept"]
+
+
+def test_conform_majority_rate_wins_and_audio_only_is_ignored(tmp_path: Path) -> None:
+    st = ProjectAnalysisState(project_id="p", sequence_id="s", profile=_profile(), output_dir=str(tmp_path))
+    st.conform_sequence_to_source([
+        {"camera_id": "a", "fps_num": 25, "fps_den": 1, "width": 1920, "height": 1080},
+        {"camera_id": "b", "fps_num": 2997, "fps_den": 100, "width": 1920, "height": 1080, "role": "wide"},
+        {"camera_id": "c", "fps_num": 30000, "fps_den": 1001, "width": 1920, "height": 1080},
+        {"camera_id": "rec", "fps_num": 0, "fps_den": 1, "width": 0, "height": 0, "has_video": False},
+    ])
+    assert (st.fps_num, st.fps_den) == (30000, 1001)
+
+
+# ---------------------------------------------------------------------- pacing
+def test_remove_all_silence_directive() -> None:
+    from bangonpro.ai_engine.department.editorial_brief import interpret_brief
+
+    for text in ("cut all the silences", "Remove every pause", "get rid of all the dead air", "no gaps please", "jump cut style"):
+        assert interpret_brief(text)["directives"]["remove_all_silence"], text
+    for text in ("keep natural pauses", "tighten the pacing", "remove the ums"):
+        assert not interpret_brief(text)["directives"]["remove_all_silence"], text
+
+
+def _make_worded_media(path: Path) -> None:
+    """Tone only while a word is spoken: 12 words of 0.4 s every 0.5 s from 12 s, a 2 s pause, 3 more words."""
+    on = "(between(t,12,18)*lt(mod(t-12,0.5),0.4))+(between(t,19.9,21.4)*lt(mod(t-19.9,0.5),0.4))"
+    subprocess.run(
+        [FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30000/1001:duration=24",
+         "-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000:duration=24",
+         "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.0005:sample_rate=48000:duration=24",
+         "-filter_complex", f"[1:a]volume='0.5*({on})':eval=frame[t];[t][2:a]amix=inputs=2:normalize=0[a]",
+         "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)],
+        check=True, timeout=120,
+    )
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is required to build the seeded media")
+def test_cut_all_silences_trims_head_and_every_pause(tmp_path: Path) -> None:
+    from bangonpro.ai_engine.department.editorial_pacing import compute_pacing_plan, refined_words
+
+    media = tmp_path / "pace.mp4"
+    _make_worded_media(media)
+    st = _state(tmp_path, media)
+    extra = [{"word": w, "start_sec": 19.9 + i * 0.5, "end_sec": 19.9 + i * 0.5 + 0.4} for i, w in enumerate(("mike", "november", "oscar"))]
+    # ASR edges deliberately 0.12 s late on every word: the plan must still cut on the audio
+    seg = st.transcript_segments[0]
+    seg.words = [{**w, "start_sec": w["start_sec"] + 0.12, "end_sec": w["end_sec"] + 0.12} for w in seg.words + extra]
+    seg.end_sec = 21.6
+    rw = refined_words(st)
+    assert abs(rw[0][0] - 12.0) <= 0.03, rw[:2]
+    assert abs(rw[-1][1] - 21.3) <= 0.05, rw[-2:]
+    plan = compute_pacing_plan(st, 24.0)
+    assert plan.rules["pause_policy"] == "remove" and plan.rules["keep_padding_sec"] <= 0.1
+    assert abs(plan.start_bound - 11.9) <= 0.06, plan.start_bound  # 0.1 s before the first word's sound
+    assert abs(plan.end_bound - 21.4) <= 0.06, plan.end_bound
+    kept = [(k.start_sec, k.end_sec) for k in plan.kept]
+    gaps_between_kept = [b[0] - a[1] for a, b in zip(kept, kept[1:])]
+    assert len(kept) == 2, kept  # 0.1 s word gaps stay; only the 2 s pause is cut
+    assert 1.6 <= gaps_between_kept[0] <= 1.9, kept  # the 2.0 s pause keeps about 0.2 s
+    total = sum(b - a for a, b in kept)
+    assert abs(total - 7.7) <= 0.15, kept
+
+
+def test_natural_pauses_request_does_not_switch_to_remove(tmp_path: Path) -> None:
+    from bangonpro.ai_engine.department.editorial_pacing import resolve_pacing_rules
+
+    st = ProjectAnalysisState(project_id="p", sequence_id="s", profile=_profile(), output_dir=str(tmp_path), instruction="cut all the silences but keep natural pauses")
+    rules = resolve_pacing_rules(st)
+    assert rules["pause_policy"] != "remove"
+
+
+# ---------------------------------------------------------------------- evidence files are well-formed
+def test_committed_t1_evidence_is_complete() -> None:
+    root = Path(__file__).resolve().parents[2] / "docs" / "evidence" / "v1.8"
+    for label in ("baseline", "phase1"):
+        p = root / label / "T1" / "result.json"
+        if not p.is_file():
+            pytest.skip(f"{p} not generated in this checkout")
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        assert {c["id"] for c in doc["checks"]} >= {"T1.1", "T1.2", "T1.3", "T1.3b", "T1.3c", "T1.4", "T1.5", "T1.6", "T1.7", "T1.8"}

@@ -34,6 +34,18 @@ REPO = Path(__file__).resolve().parents[2]
 from bangonpro.ai_engine.commands import TimelineCommandBuilder  # noqa: E402
 from bangonpro.ai_engine.project_builder import compile_command_batches, emit_kdenlive_xml  # noqa: E402
 
+
+def _finished(status: str, doc: dict) -> bool:
+    """The job finished with a draft and no agent failed.
+
+    V1.8: QC findings on the emitted timeline alone may hold the status at ``completed_with_errors``
+    (they are listed in ``qc_blocked``). That is still a finished, editable draft; an agent failure is not.
+    """
+    if status == "draft_ready":
+        return True
+    failed = [a for a, r in (doc.get("agents") or {}).items() if r.get("status") == "failed"]
+    return status == "completed_with_errors" and bool(doc.get("qc_blocked")) and not failed
+
 needs_media = pytest.mark.skipif(not all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "melt")), reason="ffmpeg/ffprobe/melt required")
 needs_render = pytest.mark.skipif(not (shutil.which("melt") and (os.environ.get("DISPLAY") or sys.platform == "darwin")), reason="melt with a display (xvfb-run) required")
 
@@ -134,7 +146,7 @@ def job(footage: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     j = ProductionJob.create(job_root=tmp_path / "jobs", brief="Edit this podcast into a complete YouTube episode", inputs=[f"cam_{r}={p}" for r, p in footage["cams"].items()],
                              profile_ref="podcast_multicam", mode="full_production_draft", options=JobOptions(), job_id="ep")
     j.run()
-    assert j.doc["status"] == "draft_ready"
+    assert _finished(j.doc["status"], j.doc), j.doc.get("qc_blocked")
     return j
 
 
@@ -425,6 +437,7 @@ def test_unfamiliar_instruction_through_the_executive_cycle_mocked_reasoning(job
 
 @needs_media
 def test_offline_behaviour_and_rules_path_are_unchanged(job: Any) -> None:
+    from bangonpro.ai_engine.department import ProductionJob
     from bangonpro.ai_engine.mcp.__main__ import instruct
     from bangonpro.ai_engine.mcp.reasoning import reasoning_status
 
@@ -432,7 +445,8 @@ def test_offline_behaviour_and_rules_path_are_unchanged(job: Any) -> None:
     out = instruct(str(job.dir), "make it pop, you know")
     assert out["path"] == "rules" and out["revision"]["status"] == "not_understood" and "unavailable" in out["reasoning"]
     rules = instruct(str(job.dir), "Fewer camera cuts please")
-    assert rules["path"] == "rules" and rules["revision"]["status"] in ("draft_ready", "completed", "needs_review"), rules["revision"]["status"]
+    finished = rules["revision"]["status"] in ("draft_ready", "completed", "needs_review") or _finished(rules["revision"]["status"], ProductionJob(job.dir).doc)
+    assert rules["path"] == "rules" and finished, rules["revision"]["status"]
 
 
 def test_reasoning_authorisation_and_client_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

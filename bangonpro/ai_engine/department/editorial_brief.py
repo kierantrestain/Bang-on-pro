@@ -34,6 +34,15 @@ _DIRECTIVE_PATTERNS: dict[str, str] = {
         r"keep\s+(?:the\s+|all\s+(?:the\s+)?)?(?:pauses|silences?|breaths?)|slow(?:er)?\s+pac\w*|looser)\b"
     ),
     "explicit_silence_removal": r"\b(remove|cut|trim|lose)\s+(?:the\s+|all\s+(?:the\s+)?)?(silence|silences|dead\s*air|pauses?|gaps?)\b",
+    # V1.8: "keep natural pauses" vetoes removing every pause without making the pacing loose.
+    "keep_natural_pauses": r"\b(?:keep|preserve|leave(?:\s+in)?|retain)\s+(?:the\s+|my\s+)?natural\s+(?:pauses?|breaks?|beats?|breaths?|rhythm|flow)\b",
+    # V1.8: "cut all the silences" / "remove every pause" / "no gaps" asks for every pause to go, not a
+    # natural-length compression: the pacing plan switches to its remove policy (about 0.1 s of breath
+    # kept either side of the words so nothing is clipped).
+    "remove_all_silence": (
+        r"\b(?:cut|remove|delete|kill|strip|lose|trim|drop|get\s+rid\s+of)\s+(?:out\s+)?(?:all|every|each|any)\s+(?:of\s+)?(?:the\s+|those\s+|my\s+)?"
+        r"(?:silences?|silent\s+(?:parts?|bits?|gaps?)|pauses?|gaps?|dead\s*air)\b|\bjump[\s-]?cut\s+style\b|\bno\s+(?:pauses|silences?|gaps|dead\s*air)\b"
+    ),
     "title_card": r"\b(title\s+card|episode\s+title|opener|intro\s+card)\b",
     "topic_cards": r"\b(topic|story|segment)\s+(cards?|titles?|straps?|headers?)\b",
 }

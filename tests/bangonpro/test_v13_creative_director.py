@@ -19,6 +19,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bangonpro.ai_engine.department import JobOptions, ProductionJob
 from bangonpro.ai_engine.department.revisions import interpret_revision
 
+
+def _finished(status: str, doc: dict) -> bool:
+    """The job finished with a draft and no agent failed.
+
+    V1.8: QC findings on the emitted timeline alone may hold the status at ``completed_with_errors``
+    (they are listed in ``qc_blocked``). That is still a finished, editable draft; an agent failure is not.
+    """
+    if status == "draft_ready":
+        return True
+    failed = [a for a, r in (doc.get("agents") or {}).items() if r.get("status") == "failed"]
+    return status == "completed_with_errors" and bool(doc.get("qc_blocked")) and not failed
+
 needs_media = pytest.mark.skipif(not all(shutil.which(t) for t in ("ffmpeg", "ffprobe", "melt")), reason="ffmpeg/ffprobe/melt required")
 PROFILE = {"profile_id": "podcast_multicam", "format_type": "podcast", "reaction_shot_frequency": 0.2, "min_shot_duration_sec": 2.0}
 
@@ -96,7 +108,7 @@ def test_range_revision_changes_only_the_range_and_reuses_analysis(job: Producti
     before = _spans(job)
     attempts_before = {a: r.get("attempts", 0) for a, r in job.doc["agents"].items()}
     rec = job.revise("Tighten this section", range_sec=(20.0, 32.0))
-    assert rec["status"] == "draft_ready" and rec["rerun_from"] == "rough_cut", rec
+    assert _finished(rec["status"], job.doc) and rec["rerun_from"] == "rough_cut", rec
     after = _spans(job)
     assert _outside(after, 20.0, 32.0) == _outside(before, 20.0, 32.0)  # untouched outside the range
     for a in ("media_ingest", "synchronisation", "editorial_intelligence", "multicam_director"):
@@ -110,7 +122,7 @@ def test_locked_range_survives_a_whole_project_revision_and_undo_restores(job: P
     job.lock_range(3.0, 15.0)
     before = _spans(job)
     rec = job.revise("Fewer camera cuts please")
-    assert rec["status"] == "draft_ready" and rec["rerun_from"] == "multicam_director"
+    assert _finished(rec["status"], job.doc) and rec["rerun_from"] == "multicam_director", rec
     after = _spans(job)
     assert _on_screen(after, 3.0, 15.0) == _on_screen(before, 3.0, 15.0)  # same picture, same kept time
     job.undo_revision()
@@ -153,7 +165,7 @@ def test_vertical_clips_revision_emits_editable_projects_and_checked_renders(job
     import json
 
     rec = job.revise("Create three strong standalone vertical clips from this episode")
-    assert rec["status"] == "draft_ready" and rec["rerun_from"] == "editorial_intelligence", rec
+    assert _finished(rec["status"], job.doc) and rec["rerun_from"] == "editorial_intelligence", rec
     manifest = json.loads(Path(job.doc["artifacts"]["delivery_manifest_json"]).read_text(encoding="utf-8"))
     clips = [d for d in manifest["deliverables"] if d["kind"] == "vertical_clip"]
     assert 1 <= len(clips) <= 3

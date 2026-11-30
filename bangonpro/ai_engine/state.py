@@ -11,7 +11,25 @@ from __future__ import annotations
 import copy
 import math
 from dataclasses import asdict, dataclass, field
+from fractions import Fraction
 from typing import Any
+
+# Exact broadcast rates that cameras report approximately (59.94 is 60000/1001, never 60/1).
+STANDARD_FPS_RATIONALS: tuple[tuple[int, int], ...] = (
+    (24000, 1001), (24, 1), (25, 1), (30000, 1001), (30, 1), (48, 1), (50, 1), (60000, 1001), (60, 1), (120000, 1001), (120, 1),
+)
+
+
+def snap_fps_rational(fps_num: int, fps_den: int) -> tuple[int, int]:
+    """Snap a probed rate to the exact broadcast rational it approximates; otherwise reduce it."""
+    if fps_num <= 0 or fps_den <= 0:
+        raise ValueError(f"invalid frame rate {fps_num}/{fps_den}")
+    val = fps_num / fps_den
+    for n, d in STANDARD_FPS_RATIONALS:
+        if abs(val - n / d) <= 0.005:
+            return (n, d)
+    f = Fraction(fps_num, fps_den).limit_denominator(10000)
+    return (f.numerator, f.denominator)
 
 
 @dataclass(frozen=True)
@@ -418,6 +436,68 @@ class ProjectAnalysisState:
     @property
     def fps(self) -> float:
         return float(self.fps_num) / float(self.fps_den)
+
+    def conform_sequence_to_source(self, sources: list[dict[str, Any]]) -> dict[str, Any] | None:
+        """V1.8: the sequence takes the source footage's exact frame rate and frame size.
+
+        ``sources`` are dicts with ``camera_id``, ``fps_num``, ``fps_den``, ``width``, ``height`` and
+        optionally ``role`` and ``has_video``. The most common exact video rate wins (ties: a wide or
+        desk camera, then the largest frame). The frame size follows that source unless the profile
+        (or an explicit output aspect ratio) asks for a different shape, such as 9:16 for social,
+        whose size is kept. A show profile's frame rate is only a fallback for audio-only jobs.
+        Idempotent: calling it again with the same sources changes nothing.
+        """
+        from collections import Counter
+
+        vids = [
+            s for s in sources
+            if s.get("has_video", True) and int(s.get("fps_num") or 0) > 0 and int(s.get("fps_den") or 0) > 0 and int(s.get("width") or 0) > 0 and int(s.get("height") or 0) > 0
+        ]
+        if not vids:
+            return None
+        rates = [snap_fps_rational(int(s["fps_num"]), int(s["fps_den"])) for s in vids]
+        counts = Counter(rates)
+        top = max(counts.values())
+
+        def rank(i: int) -> tuple[int, int, int]:
+            s = vids[i]
+            return (counts[rates[i]] == top, str(s.get("role") or "") in ("wide", "desk"), int(s["width"]) * int(s["height"]))
+
+        ref_i = max(range(len(vids)), key=rank)
+        ref, (num, den) = vids[ref_i], rates[ref_i]
+        spec = self.profile.setdefault("video_spec", {})
+        original = self.metadata.setdefault(
+            "profile_video_spec", {k: spec.get(k) for k in ("fps_num", "fps_den", "width", "height")}
+        )
+        before = (spec.get("fps_num"), spec.get("fps_den"), spec.get("width"), spec.get("height"))
+        spec["fps_num"], spec["fps_den"] = int(num), int(den)
+        rw, rh = int(ref["width"]), int(ref["height"])
+        pw, ph = int(spec.get("width") or 0), int(spec.get("height") or 0)
+        keep_shape = pw > 0 and ph > 0 and abs((pw / ph) - (rw / rh)) > 0.02
+        if not keep_shape:
+            spec["width"], spec["height"] = rw, rh
+        report = {
+            "reference_camera": ref.get("camera_id"),
+            "fps_rational": f"{num}/{den}",
+            "width": int(spec["width"]),
+            "height": int(spec["height"]),
+            "profile_fps_rational": f"{original.get('fps_num')}/{original.get('fps_den')}",
+            "profile_size": f"{original.get('width')}x{original.get('height')}",
+            "output_shape_kept": keep_shape,
+            "rates_seen": {f"{n}/{d}": c for (n, d), c in counts.items()},
+            "changed": before != (spec["fps_num"], spec["fps_den"], spec["width"], spec["height"]),
+        }
+        self.metadata["sequence_conform"] = report
+        return report
+
+    def conform_sequence_to_media_assets(self) -> dict[str, Any] | None:
+        """Conform from the verified ``media_assets`` (the same rule as ``conform_sequence_to_source``)."""
+        return self.conform_sequence_to_source(
+            [
+                {"camera_id": a.camera_id, "fps_num": a.fps_num, "fps_den": a.fps_den, "width": a.width, "height": a.height, "role": a.camera_role, "has_video": bool(a.has_video)}
+                for a in self.media_assets.values()
+            ]
+        )
 
     def sec_to_frame(self, sec: float) -> int:
         # Round half up (never Python's round-half-to-even): picture and dialogue in-points from

@@ -272,7 +272,7 @@ def compute_activation(
             has_media and n_video > 0 and (flags.get("vfx", False) or (full and bool(vfx_rules.get("tasks")))),
             "Masking/VFX requested" if flags.get("vfx") else "Profile defines VFX tasks",
         ),
-        "quality_control": (has_media and (intent.run_qc or mode in AUTONOMOUS_MODES), "Verify the draft before review"),
+        "quality_control": (has_media, "Verify every draft before review (always on: an unchecked draft is never reported complete)"),
         "distribution": (
             has_media,
             "Emit editable project"
@@ -466,6 +466,7 @@ def run_media_ingest(ctx: AgentContext) -> AgentOutcome:
                 "has_video": has_video,
                 "has_audio": bool(probe.get("audio_codec")),
                 "fps": fps,
+                "fps_rational": f"{fps_num}/{fps_den}" if fps_num else None,
                 "width": int(probe.get("width", 0) or 0),
                 "height": int(probe.get("height", 0) or 0),
                 "role_label": role,
@@ -486,6 +487,24 @@ def run_media_ingest(ctx: AgentContext) -> AgentOutcome:
                 "_fp": np.frombuffer(bytes.fromhex(insp.get("fingerprint_hex", "")), dtype=np.uint16) if insp.get("fingerprint_hex") else None,
             }
         )
+    # V1.8: the sequence takes the source's exact frame rate and size (the profile's 25 fps was only ever
+    # a default). Conform plans are then judged against the source-derived rate, so a single-camera job
+    # never reports "mixed frame rates" and no camera is converted unless the angles really differ.
+    conform_sources = []
+    for i in inventory:
+        if i.get("status") == "ok" and i.get("has_video") and i.get("fps_rational"):
+            n, d = (int(x) for x in str(i["fps_rational"]).split("/"))
+            conform_sources.append({"camera_id": i["camera_id"], "fps_num": n, "fps_den": d, "width": i.get("width"), "height": i.get("height"), "role": i.get("role_label"), "has_video": True})
+    seq_conform = st.conform_sequence_to_source(conform_sources)
+    profile_fps = st.fps
+    fps_map = {}
+    for i in inventory:
+        if i.get("status") == "ok" and i.get("has_video") and i.get("fps"):
+            conform = mi.conform_plan(i["fps"], profile_fps)
+            i["frame_rate_conform"] = conform
+            i["conform_required"] = abs(float(i["fps"]) - profile_fps) > 0.01
+            if conform:
+                fps_map[i["camera_id"]] = conform
     duplicates = mi.find_duplicates(inventory)
     continuations = mi.continuation_groups(inventory)
     for e in inventory:
@@ -514,6 +533,7 @@ def run_media_ingest(ctx: AgentContext) -> AgentOutcome:
         "continuation_files": continuations,
         "validation_issues": issues,
         "frame_rate_conform": fps_map,
+        "sequence_conform": seq_conform,
         "visual_analysis": visual.get("summary", {}),
     }
     inv_path = write_json_atomic(out_dir / "media_inventory.json", report)

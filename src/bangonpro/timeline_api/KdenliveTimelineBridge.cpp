@@ -19,6 +19,7 @@
 #include "doc/kdenlivedoc.h"
 #include "effects/effectsrepository.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
+#include "profiles/profilemodel.hpp"
 #include "project/projectmanager.h"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
@@ -40,6 +41,72 @@
 namespace BangOnPro {
 
 namespace {
+
+// V1.8: a frame number counted at srcNum/srcDen fps, expressed at dstNum/dstDen fps (exact integer
+// arithmetic, rounded half up). 64-bit products cover multi-hour timelines at 120000/1001.
+int rescaleFrame(qint64 frame, qint64 srcNum, qint64 srcDen, qint64 dstNum, qint64 dstDen)
+{
+    const qint64 num = frame * srcDen * dstNum;
+    const qint64 den = srcNum * dstDen;
+    if (den <= 0) {
+        return static_cast<int>(frame);
+    }
+    return static_cast<int>(num >= 0 ? (2 * num + den) / (2 * den) : -((-2 * num + den) / (2 * den)));
+}
+
+void projectRate(int *num, int *den)
+{
+    *num = 25;
+    *den = 1;
+    if (Core::self() != nullptr && Core::self()->getCurrentProfile()) {
+        const std::unique_ptr<ProfileModel> &profile = Core::self()->getCurrentProfile();
+        if (profile->frame_rate_num() > 0 && profile->frame_rate_den() > 0) {
+            *num = profile->frame_rate_num();
+            *den = profile->frame_rate_den();
+        }
+    }
+}
+
+// V1.8: agents state the timebase of their frame numbers; the open project may run at another rate. A
+// 25 fps draft applied unconverted to a 59.94 fps project played 2.4x short and cut at the wrong source
+// frames. Every stated frame_range (and the frame-valued params the bridge reads) is converted to the
+// project's exact rate before it touches the timeline. Placed clips keep their timeline contiguity: the
+// clip end is converted on the timeline and the duration derived from it, so consecutive shots never
+// gain a one-frame gap or overlap from rounding.
+TimelineOperation toProjectTimebase(const TimelineOperation &op, int projNum, int projDen)
+{
+    const FrameRange &fr = op.frameRange;
+    if (!fr.fpsExplicit || fr.fpsNum <= 0 || fr.fpsDen <= 0 || static_cast<qint64>(fr.fpsNum) * projDen == static_cast<qint64>(projNum) * fr.fpsDen) {
+        return op;
+    }
+    TimelineOperation out = op;
+    auto r = [&](qint64 f) { return rescaleFrame(f, fr.fpsNum, fr.fpsDen, projNum, projDen); };
+    const bool placed = op.type == QLatin1String("place_clip") || op.type == QLatin1String("select_camera");
+    if (placed && fr.outFrame >= fr.inFrame) {
+        const int start = r(fr.timelineStart);
+        const int end = r(static_cast<qint64>(fr.timelineStart) + (fr.outFrame - fr.inFrame + 1));
+        const int dur = qMax(1, end - start);
+        out.frameRange.timelineStart = start;
+        out.frameRange.inFrame = r(fr.inFrame);
+        out.frameRange.outFrame = out.frameRange.inFrame + dur - 1;
+    } else {
+        out.frameRange.timelineStart = r(fr.timelineStart);
+        out.frameRange.inFrame = r(fr.inFrame);
+        out.frameRange.outFrame = fr.outFrame >= fr.inFrame ? r(static_cast<qint64>(fr.outFrame) + 1) - 1 : r(fr.outFrame);
+    }
+    out.frameRange.fpsNum = projNum;
+    out.frameRange.fpsDen = projDen;
+    for (const QString &key : {QStringLiteral("frame"), QStringLiteral("in_frame"), QStringLiteral("out_frame"), QStringLiteral("split_frame")}) {
+        if (out.params.contains(key) && out.params.value(key).isDouble()) {
+            out.params.insert(key, r(std::llround(out.params.value(key).toDouble())));
+        }
+    }
+    if (out.params.contains(QStringLiteral("duration_frames")) && out.params.value(QStringLiteral("duration_frames")).isDouble()) {
+        const qint64 d = std::llround(out.params.value(QStringLiteral("duration_frames")).toDouble());
+        out.params.insert(QStringLiteral("duration_frames"), d > 0 ? qMax(1, r(d)) : r(d));
+    }
+    return out;
+}
 
 QString firstNonEmptyString(const QJsonObject &params, const QStringList &keys)
 {
@@ -253,11 +320,20 @@ QJsonObject KdenliveTimelineBridge::captureReadOnlyStateJson(const QString &sequ
     QJsonObject seqObj;
     seqObj.insert(QStringLiteral("sequence_id"), seqId);
     seqObj.insert(QStringLiteral("name"), QStringLiteral("Active Sequence"));
-    const double fps = Core::self() ? Core::self()->getCurrentFps() : 25.0;
-    seqObj.insert(QStringLiteral("fps_num"), qMax(1, static_cast<int>(std::lround(fps))));
-    seqObj.insert(QStringLiteral("fps_den"), 1);
-    seqObj.insert(QStringLiteral("width"), 1920);
-    seqObj.insert(QStringLiteral("height"), 1080);
+    // V1.8: the exact rational rate (60000/1001, never a rounded 60/1) and the real frame size.
+    int fpsNum = 25;
+    int fpsDen = 1;
+    projectRate(&fpsNum, &fpsDen);
+    int frameWidth = 1920;
+    int frameHeight = 1080;
+    if (Core::self() != nullptr && Core::self()->getCurrentProfile()) {
+        frameWidth = qMax(1, Core::self()->getCurrentProfile()->width());
+        frameHeight = qMax(1, Core::self()->getCurrentProfile()->height());
+    }
+    seqObj.insert(QStringLiteral("fps_num"), fpsNum);
+    seqObj.insert(QStringLiteral("fps_den"), fpsDen);
+    seqObj.insert(QStringLiteral("width"), frameWidth);
+    seqObj.insert(QStringLiteral("height"), frameHeight);
     sequencesArr.append(seqObj);
     root.insert(QStringLiteral("sequences"), sequencesArr);
 
@@ -620,8 +696,12 @@ bool KdenliveTimelineBridge::nativeRedo(QString *errorOut)
     return true;
 }
 
-TimelineOperationResult KdenliveTimelineBridge::executeOperation(const TimelineOperation &op, const QString &sequenceId)
+TimelineOperationResult KdenliveTimelineBridge::executeOperation(const TimelineOperation &agentOp, const QString &sequenceId)
 {
+    int projNum = 25;
+    int projDen = 1;
+    projectRate(&projNum, &projDen);
+    const TimelineOperation op = toProjectTimebase(agentOp, projNum, projDen);
     TimelineOperationResult res;
     res.opId = op.opId;
     if (!m_inTransaction) {

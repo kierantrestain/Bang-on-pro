@@ -740,6 +740,8 @@ def run_rough_cut_multicam_agent(
 
     if state.sync_result is None or not state.media_assets:
         raise RuntimeError("ingest_sync and transcribe_diarise must complete before rough_cut_multicam")
+    # V1.8: the sequence is created in the footage's own timebase (idempotent if ingest already did it).
+    state.conform_sequence_to_media_assets()
 
     wide_cam, reaction_cam, speaker_to_cam = _resolve_camera_roles(state)
     video_ref_cam = (
@@ -800,6 +802,32 @@ def run_rough_cut_multicam_agent(
             else video_ref_cam
         )
     )
+
+    # V1.8: an edit point must change something. Consecutive planned shots on the same camera and the
+    # same dialogue source, with no master time removed between them, are one clip: splitting them only
+    # leaves a cut that removes nothing (a visible jump in the timeline and a meaningless edit point).
+    def _audio_cam_for(sp: dict[str, Any]) -> str:
+        if master_recorder_id is not None:
+            return master_recorder_id
+        cid = speaker_to_cam.get(sp["speaker_id"], audio_fallback_cam)
+        if cid not in state.media_assets or state.media_assets[cid].audio_codec is None:
+            return audio_fallback_cam
+        return cid
+
+    merged_shots: list[dict[str, Any]] = []
+    for sp in planned_raw_shots:
+        if merged_shots:
+            prev = merged_shots[-1]
+            if sp["camera_id"] == prev["camera_id"] and _audio_cam_for(sp) == _audio_cam_for(prev) and float(sp["start"]) <= float(prev["end"]) + 1e-6:
+                prev["end"] = max(float(prev["end"]), float(sp["end"]))
+                prev["confidence"] = min(float(prev["confidence"]), float(sp["confidence"]))
+                prev["needs_review"] = bool(prev["needs_review"] or sp["needs_review"])
+                if sp["reason"] and sp["reason"] not in str(prev["reason"]):
+                    prev["reason"] = f"{prev['reason']}; {sp['reason']}"
+                continue
+        merged_shots.append(dict(sp))
+    state.metadata["rough_cut_contiguous_merges"] = len(planned_raw_shots) - len(merged_shots)
+    planned_raw_shots = merged_shots
 
     # 4. Convert planned shots into frame-accurate EditShot objects
     fps = state.fps
@@ -891,6 +919,9 @@ def run_rough_cut_multicam_agent(
 
     state.rough_cut_shots = shots
     state.metadata["master_audio_source_id"] = audio_fallback_cam
+    # V1.8: the planned programme length, in the sequence's own timebase, for QC's planned-vs-actual check
+    state.metadata["planned_total_frames"] = [int(timeline_cursor_frame), int(state.fps_num), int(state.fps_den)]
+    state.metadata["planned_program_clips"] = [f"{s.shot_id}_v" for s in shots if state.media_assets[s.camera_id].has_video]
 
     # 5. Emit validated Timeline Command API v1 batch
     report_progress(0.80, f"Emitting Timeline Command API v1 batch for {len(shots)} shots")

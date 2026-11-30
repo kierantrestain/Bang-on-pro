@@ -577,6 +577,22 @@ def run_ingest_sync_agent(
     cam_to_speaker = {cid: spk for spk, cid in speaker_cam_map.items()}
     cam_ids = list(state.input_camera_files.keys())
 
+    # V1.8: probe first and conform the sequence to the source's exact frame rate and size before any
+    # frame number is written, so every batch from here on is in the footage's own timebase.
+    pre_probes: dict[str, dict[str, Any]] = {}
+    for cam_id in cam_ids:
+        try:
+            pre_probes[cam_id] = probe_media_file(state.input_camera_files[cam_id])
+        except (FileNotFoundError, OSError, RuntimeError, ValueError):
+            continue  # reported as missing media in the loop below
+    state.conform_sequence_to_source(
+        [
+            {"camera_id": cid, "fps_num": pr["fps_num"], "fps_den": pr["fps_den"], "width": pr["width"], "height": pr["height"],
+             "role": str(profile_roles.get(cid, profile_cams.get(cid, {}).get("role", ""))), "has_video": pr.get("video_codec") is not None}
+            for cid, pr in pre_probes.items()
+        ]
+    )
+
     builder = TimelineCommandBuilder(
         project_id=state.project_id,
         sequence_id=state.sequence_id,
@@ -615,7 +631,7 @@ def run_ingest_sync_agent(
 
         raw_path = state.input_camera_files[cam_id]
         try:
-            probe = probe_media_file(raw_path)
+            probe = pre_probes.get(cam_id) or probe_media_file(raw_path)
             sha256 = compute_file_sha256(probe["file_path"])
         except (FileNotFoundError, OSError, RuntimeError, ValueError) as exc:
             miss_record = {

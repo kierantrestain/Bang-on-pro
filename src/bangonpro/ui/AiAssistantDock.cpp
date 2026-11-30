@@ -1118,6 +1118,23 @@ void AiAssistantDock::handleAcceptClicked()
         appendActivityLog(QStringLiteral("Approval"), tr("No operations selected; check at least one change to apply."), QStringLiteral("WARN"));
         return;
     }
+    // V1.8: exporting is the editor's own action (it needs a destination the editor chooses); it is never
+    // part of an approved timeline edit. A proposal's export record used to fail the whole batch and its
+    // rollback ("export_sequence requires params.output_path"), leaving nothing applied.
+    QVector<TimelineOperation> editOps;
+    for (const TimelineOperation &op : qAsConst(filteredBatch.operations)) {
+        if (op.type != QLatin1String("export_sequence")) {
+            editOps.append(op);
+        }
+    }
+    if (editOps.size() != filteredBatch.operations.size()) {
+        appendActivityLog(QStringLiteral("Approval"), tr("The export step was left out: export from Export… when you are ready."), QStringLiteral("INFO"));
+    }
+    filteredBatch.operations = editOps;
+    if (filteredBatch.operations.isEmpty()) {
+        appendActivityLog(QStringLiteral("Approval"), tr("Nothing to apply: the proposal only held an export step."), QStringLiteral("WARN"));
+        return;
+    }
 
     appendActivityLog(QStringLiteral("Approval"),
                       tr("User approved batch '%1' (%2/%3 selected operations).")
