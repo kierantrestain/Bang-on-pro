@@ -228,8 +228,25 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
      stayed at Kdenlive's default HD 1080p 25 fps (the "switch to the clip's 4K 59.94 profile?" banner is not
      answered by anything). The engine's reason was only in the scrolling activity log, so the cause is not yet
      identified. Every approval now writes `apply_result.json` beside its proposal (status, error, each step's
-     result) and the panel says "Not applied - the timeline is unchanged. Step '…' failed: …". Next: rerun with
-     the next CI build and fix the failing step.
+     result) and the panel says "Not applied - the timeline is unchanged. Step '…' failed: …".
+     **Cause found with that build** (`62899de0b`): 57 of 58 steps applied, then the planner's `export_sequence`
+     failed ("requires params.output_path") and the whole batch rolled back - the owner's original defect 3.
+     Checkpoint 1 had removed export steps only from the batch the panel *emits*, but the integration applies the
+     stored proposal by the *selected operation ids*, which still held the export. The panel now leaves export
+     steps out of the approved selection itself (C++ test `testAcceptLeavesExportOutOfTheApprovedSelection`).
+     The rollback restored the project exactly (same profile, tracks, clips, guides), though it reported "one or
+     more Kdenlive rollback undo lambdas returned false" - to investigate.
+     **Still open**: the project stays at Kdenlive's default HD 1080p 25 fps under 4K 59.94 footage (frame ranges
+     are converted). A draft that switches the profile when an agent's `create_sequence` meets an empty timeline
+     is in `docs/v1.8/patches/profile-switch-on-create-sequence.patch` (untested in the app: a mid-batch switch
+     cannot be rolled back and may trip the proposal's staleness fingerprint; switching before the batch is the
+     likely better design).
   4. Seen in passing: the show profile defaults to "Podcast multicam" for a single-camera talking head (defect 10).
+- **Words heard in silence** (macOS CI long-form journey, Whisper tiny): tiny wrote "about." over the pause after a
+  cut-off question, a lettered word the punctuation rule could not catch, so a 1.3 s pause stayed. A word with no
+  sustained sound anywhere around it is not speech: `refined_words` collapses it like a punctuation token, and the
+  cut-safety checks use `audible_words` (when a recording has almost no detectable sound the words are left alone).
+  Reproduced locally with only the tiny model installed: the journey now passes. The memory check ("RSS grew by
+  more than 512 MB across a revision") failed once locally, as it does on the v1.7 baseline; it passes on Linux CI.
 - **Next**: the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
   model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).

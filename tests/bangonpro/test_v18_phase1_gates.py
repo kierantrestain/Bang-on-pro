@@ -504,3 +504,26 @@ def test_ai_assistant_uses_an_installed_speech_model(tmp_path: Path, monkeypatch
     snap.write_text(json.dumps({"api_version": "1.0", "state": {"clips": [], "media_bin": []}}), encoding="utf-8")
     state, _ = pipeline.run_production_pipeline(instruction="cut all the silences", inputs=None, output_dir=str(tmp_path / "out"), plan_only=True, project_state=snap)
     assert seen and state.metadata.get("asr_model_id") == "faster-whisper-small" and state.metadata.get("asr_model_auto_selected")
+
+
+def test_word_heard_in_silence_is_not_speech(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whisper tiny wrote "about." over the pause after a cut-off question (macOS CI long-form journey): with no
+    sound under it, it must not hold the pause open or count as a word a cut could clip."""
+    import numpy as np
+
+    from bangonpro.ai_engine.department import editorial_pacing as ep
+
+    win = ep.ENERGY_WINDOW_SEC
+    env = np.full(int(12.0 / win), -60.0, dtype=np.float32)
+    for s, e in ((1.0, 2.0), (6.0, 7.0)):
+        env[int(s / win):int(e / win)] = -20.0
+    monkeypatch.setattr(ep, "_dialogue_envelope", lambda state, cam=None: (env, -40.0, "cam"))
+    st = ProjectAnalysisState(project_id="p", sequence_id="seq", profile=_profile(), output_dir="/tmp")
+    st.transcript_segments = [_seg("a", "Host", 1.0, 3.2, [("how", 1.0, 1.4), ("you", 1.4, 2.0), ("about.", 2.6, 3.2)]),
+                              _seg("b", "Guest", 6.0, 7.0, [("Honestly", 6.0, 7.0)])]
+    words = ep.refined_words(st)
+    assert words[2] == (words[1][1], words[1][1])  # "about." collapses onto "you"
+    gaps = ep._word_gaps(st, 0.0, 12.0, words)
+    assert any(abs(a - 2.0) < 0.02 and abs(b - 6.0) < 0.02 for a, b in gaps), gaps
+    heard = ep.audible_words(st, [w for s in st.transcript_segments for w in s.words])
+    assert [w["word"] for w in heard] == ["how", "you", "Honestly"]

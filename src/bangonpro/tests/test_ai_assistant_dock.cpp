@@ -141,6 +141,37 @@ private Q_SLOTS:
         QCOMPARE(emittedBatch.operations.first().opId, QStringLiteral("op-high"));
     }
 
+    void testAcceptLeavesExportOutOfTheApprovedSelection()
+    {
+        // V1.8 in-app test: the integration applies the stored proposal by the selected operation ids, so an
+        // export step left in the selection failed Accept & apply after every edit had been made.
+        AiAssistantDock dock;
+        TimelineCommandBatch batch;
+        batch.requestId = QStringLiteral("req-export");
+        batch.projectId = QStringLiteral("proj-1");
+        batch.sequenceId = QStringLiteral("seq-1");
+        TimelineOperation place;
+        place.opId = QStringLiteral("op-place");
+        place.type = QStringLiteral("place_clip");
+        place.confidence = 0.95;
+        TimelineOperation exportOp;
+        exportOp.opId = QStringLiteral("op-export");
+        exportOp.type = QStringLiteral("export_sequence");
+        exportOp.confidence = 0.95;
+        batch.operations = {place, exportOp};
+        dock.displayProposal(batch);
+        QCOMPARE(dock.selectedOperationIds().size(), 2);
+
+        QSignalSpy selectionSpy(&dock, &AiAssistantDock::batchApproveSelectionRequested);
+        auto *acceptBtn = dock.findChild<QPushButton *>(QStringLiteral("acceptProposalButton"));
+        QVERIFY(acceptBtn != nullptr);
+        acceptBtn->click();
+        QCOMPARE(selectionSpy.count(), 1);
+        const QList<QVariant> args = selectionSpy.takeFirst();
+        QCOMPARE(args.at(0).toString(), QStringLiteral("req-export"));
+        QCOMPARE(args.at(1).toStringList(), QStringList{QStringLiteral("op-place")});
+    }
+
     void testV11StaleClarificationAndIsolatedPreview()
     {
         AiAssistantDock dock;

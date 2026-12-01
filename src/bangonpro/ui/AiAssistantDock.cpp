@@ -1141,9 +1141,11 @@ void AiAssistantDock::handleAcceptClicked()
     // part of an approved timeline edit. A proposal's export record used to fail the whole batch and its
     // rollback ("export_sequence requires params.output_path"), leaving nothing applied.
     QVector<TimelineOperation> editOps;
+    QStringList editIds;
     for (const TimelineOperation &op : qAsConst(filteredBatch.operations)) {
         if (op.type != QLatin1String("export_sequence")) {
             editOps.append(op);
+            editIds.append(op.opId);
         }
     }
     if (editOps.size() != filteredBatch.operations.size()) {
@@ -1161,7 +1163,10 @@ void AiAssistantDock::handleAcceptClicked()
                           .arg(filteredBatch.operations.size())
                           .arg(m_currentBatch.operations.size()),
                       QStringLiteral("INFO"));
-    Q_EMIT batchApproveSelectionRequested(m_currentBatch.requestId, checkedIds);
+    // The integration applies the stored proposal by operation id, so the export step has to leave the
+    // selection itself (V1.8 in-app test: removing it only from the emitted batch left it in the approval,
+    // and Accept & apply still failed on it after 57 of 58 steps, then rolled everything back).
+    Q_EMIT batchApproveSelectionRequested(m_currentBatch.requestId, editIds);
     Q_EMIT batchApproveRequested(filteredBatch);
 }
 

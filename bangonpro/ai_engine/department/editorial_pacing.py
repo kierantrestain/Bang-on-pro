@@ -294,10 +294,13 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
             if i - run_start >= SOUND_SUSTAIN_WINDOWS:
                 sustained[run_start:i] = True
             run_start = None
+    if float(sustained.mean()) < 0.02:
+        return raw  # almost no detectable sound (silent or unusable audio): the envelope cannot judge words
     sync = state.sync_result
     to_cam = (lambda t: sync.source_time(cam, t)) if sync is not None else (lambda t: t)
     offset = to_cam(0.0)
     out: list[tuple[float, float]] = []
+    soundless: set[int] = set()
     for k, (s, e) in enumerate(raw):
         if timed[k][2]:
             # A token with no letters or digits ("-" for a cut-off, a lone "...") is not speech: ASR
@@ -312,7 +315,12 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
         b = min(len(sustained), int(np.ceil(to_cam(hi) / ENERGY_WINDOW_SEC)))
         idx = np.flatnonzero(sustained[a:b]) if b > a else np.array([], dtype=int)
         if idx.size == 0:
-            out.append((s, e))
+            # No sustained sound anywhere around the word: ASR heard it in silence (Whisper tiny wrote
+            # "about." over the pause after a cut-off question, V1.8 long-form journey on macOS). Like a
+            # punctuation token it is not speech and collapses onto the word it touches.
+            p = out[-1][1] if out else s
+            out.append((p, p))
+            soundless.add(k)
             continue
         # Keep only the sound runs that overlap the ASR span: a breath that ends before the word or a
         # sound that starts after it is not part of the word.
@@ -368,7 +376,7 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
         out.append((max(prev_end, min(s2, e)), min(nxt, max(e2, s2 + ENERGY_WINDOW_SEC))))
     # Punctuation tokens: onto the previous word's end ("you -" cut off) or the next word's start
     # ("- Let us"): the neighbour from the same speaker, else whichever is nearer in the ASR timing.
-    punct = [k for k in range(len(raw)) if timed[k][2]]
+    punct = [k for k in range(len(raw)) if timed[k][2] or k in soundless]
 
     def _side(k: int) -> str:
         same_prev = k > 0 and timed[k - 1][3] == timed[k][3]
@@ -385,6 +393,24 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
     for k in reversed(punct):
         if _side(k) == "next" and k + 1 < len(raw):
             out[k] = (out[k + 1][0], out[k + 1][0])
+    return out
+
+
+def audible_words(state: ProjectAnalysisState, words: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The words that are actually heard: punctuation tokens and words with no sound under them are dropped
+    (their measured span is empty). Without audio every spoken token is kept."""
+    try:
+        amap = acoustic_word_map(state)  # identity when there is no audio to measure
+    except (OSError, RuntimeError, ValueError):
+        amap = {}
+    out = []
+    for w in words:
+        if not et.is_speech_token(w.get("word")):
+            continue
+        span = amap.get((float(w["start_sec"]), float(w["end_sec"])))
+        if span is not None and span[1] - span[0] <= 1e-6:
+            continue
+        out.append(w)
     return out
 
 
@@ -874,7 +900,7 @@ def pacing_metrics(state: ProjectAnalysisState, kept: list[TimeInterval], *, dec
     excess = sum(max(0.0, p["kept_sec"] - cap) for p in worth)
     dead_air_kept = [p for p in worth if p["kept_sec"] - cap >= 0.3]
     # Cut safety
-    words = [w for s in state.transcript_segments for w in et.segment_words(s)]
+    words = audible_words(state, [w for s in state.transcript_segments for w in et.segment_words(s)])
     declared = [(d["start_sec"], d["end_sec"]) for d in (declared_disfluencies or [])]
     inside_word, inside_segment = [], []
     for out_pt, in_pt in interior_cut_points(kept):

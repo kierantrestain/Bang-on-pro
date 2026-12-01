@@ -62,9 +62,12 @@ def check_awkward_cuts(st: Any) -> list[QCIssue]:
     kept = st.kept_master_intervals or []
     if len(kept) < 2:
         return []
-    from bangonpro.ai_engine.department.editorial_pacing import interior_cut_points
+    from bangonpro.ai_engine.department.editorial_pacing import (
+        audible_words,
+        interior_cut_points,
+    )
 
-    words = _all_words(st)
+    words = audible_words(st, _all_words(st))  # a word ASR heard in silence cannot be cut into
     issues: list[QCIssue] = []
     for out_pt, in_pt in interior_cut_points(kept):
         for t in (out_pt, in_pt):
