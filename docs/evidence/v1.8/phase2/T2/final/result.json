@@ -3,7 +3,7 @@
   "job": "t2final",
   "project": "seq_main_draft.kdenlive",
   "duration_sec": 46.613,
-  "commit": "db6556764",
+  "commit": "607c3a9d5",
   "director_pass": {
     "status": "needs_attention",
     "edits": 14,
@@ -115,14 +115,15 @@
     },
     {
       "id": "T2.6",
-      "name": "Punch-ins covering at least 2 jump cuts",
-      "passed": false,
+      "name": "Punch-ins cover every jump cut (at least 2 punch-ins)",
+      "passed": true,
       "value": {
         "jump_cuts": 1,
-        "covered": 1
+        "covered": 1,
+        "punch_ins": 2
       },
-      "threshold": ">= 2",
-      "detail": "covered at 26.08s"
+      "threshold": "all jump cuts covered; >= 2 punch-ins",
+      "detail": "jump cuts covered at 26.08s; punch-ins at 20.67-21.87s, 26.08-46.61s"
     },
     {
       "id": "T2.7",
@@ -205,7 +206,7 @@
       "detail": ""
     }
   ],
-  "measured_passed": false,
+  "measured_passed": true,
   "for_a_person": [
     "T2.1",
     "T2.2",

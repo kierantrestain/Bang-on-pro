@@ -200,8 +200,21 @@ def main(argv: list[str] | None = None) -> int:
     jumps = [round(t1, 2) for (t0, s0, d0), (t1, s1, _d1) in itertools.pairwise(cmap) if s1 - (s0 + d0) > 1.5 / fps]
     scales = picture_scales(proj, tl, fps)
     covered = [j for j in jumps if any(abs(sc[0] - j) < 0.05 and sc[2] > 1.02 for sc in scales) or any(abs(sc[1] - j) < 0.05 and sc[2] > 1.02 for sc in scales)]
-    checks.append(_check("T2.6", "Punch-ins covering at least 2 jump cuts", len(covered) >= 2, {"jump_cuts": len(jumps), "covered": len(covered)}, ">= 2",
-                         "covered at " + ", ".join(f"{c:.2f}s" for c in covered[:8])))
+    # Punch-ins: runs of scaled picture clips (a punch-in split across clips counts once)
+    punch_ins: list[list[float]] = []
+    for st_, en_, sc_ in scales:
+        if sc_ <= 1.02:
+            continue
+        if punch_ins and abs(punch_ins[-1][1] - st_) < 1.5 / fps:
+            punch_ins[-1][1] = en_
+        else:
+            punch_ins.append([st_, en_])
+    # The spec's "punch-ins covering at least 2 jump cuts", as the owner decided on 1 December 2026 for clips whose edit
+    # has fewer than two jump cuts (FX3 with natural pauses has one): every jump cut covered, and at least 2 punch-ins.
+    checks.append(_check("T2.6", "Punch-ins cover every jump cut (at least 2 punch-ins)", len(covered) == len(jumps) and len(punch_ins) >= 2,
+                         {"jump_cuts": len(jumps), "covered": len(covered), "punch_ins": len(punch_ins)}, "all jump cuts covered; >= 2 punch-ins",
+                         "jump cuts covered at " + (", ".join(f"{c:.2f}s" for c in covered[:8]) or "none") + "; punch-ins at "
+                         + (", ".join(f"{a:.2f}-{b:.2f}s" for a, b in punch_ins[:8]) or "none")))
     srt = job / "draft" / "captions.srt"
     cues = len(re.findall(r"-->", srt.read_text(encoding="utf-8", errors="replace"))) if srt.is_file() else 0
     checks.append(_check("T2.7", "Captions", cues >= 5, cues, ">= 5 cues", srt.name if srt.is_file() else "no captions.srt"))
