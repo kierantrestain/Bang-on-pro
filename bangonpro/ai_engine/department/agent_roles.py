@@ -98,7 +98,8 @@ ROLES: dict[str, dict[str, Any]] = {
     "vfx": {
         "brief": "Use the native effects, masks, transforms and keyframes to fix framing (punch-in, reposition), blur what must be hidden and "
                  "build simple composites. Keyframe moves smoothly; never distort faces.",
-        "ops": ("apply_mask", "add_effect", "set_effect_param", "set_keyframe", "add_transition"), "tracks": ("V1", "V2"), "effects": VFX_EFFECTS | COLOUR_EFFECTS,
+        # split_clip: a punch-in over part of a shot splits it (no picture or sound is removed; V1.8 bop_punch_in)
+        "ops": ("apply_mask", "add_effect", "set_effect_param", "set_keyframe", "add_transition", "split_clip"), "tracks": ("V1", "V2"), "effects": VFX_EFFECTS | COLOUR_EFFECTS,
         "tools": READ_TOOLS,
         "done_when": ["requested effect is present on the named clips", "no poor_framing defect it was asked to fix"],
     },
@@ -134,6 +135,15 @@ def _effect_id(op: dict[str, Any]) -> str:
     return str(p.get("kdenlive_id") or p.get("mlt_service") or p.get("effect_id") or p.get("filter_id") or "")
 
 
+# Names planners reach for that are not MLT effects (V1.8: the Director asked for 'transform' and its zoom failed)
+_EFFECT_HINTS = {
+    "transform": "Kdenlive's Transform effect is 'qtblend' (keyframe its 'rect'); for a punch-in use bop_punch_in",
+    "zoom": "use bop_punch_in, or 'qtblend' with a keyframed 'rect'",
+    "scale": "use bop_punch_in, or 'qtblend' with a keyframed 'rect'",
+    "position": "use 'qtblend' with a keyframed 'rect'",
+}
+
+
 def permission_violations(agent_id: str, ops: list[dict[str, Any]], clip_tracks: dict[str, str]) -> list[str]:
     """Why ``agent_id`` may not perform ``ops`` (empty when allowed). ``clip_tracks`` maps clip id -> track."""
     r = ROLES.get(agent_id)
@@ -154,7 +164,8 @@ def permission_violations(agent_id: str, ops: list[dict[str, Any]], clip_tracks:
         if allowed_effects is not None and t in ("add_effect", "add_audio_filter"):
             eid = _effect_id(op)
             if eid and eid not in allowed_effects:
-                out.append(f"{agent_id} may not apply effect '{eid}'")
+                hint = _EFFECT_HINTS.get(eid.lower(), "")
+                out.append(f"{agent_id} may not apply effect '{eid}'" + (f": {hint}" if hint else ""))
     return out
 
 

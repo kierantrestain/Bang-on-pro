@@ -379,6 +379,12 @@ def timeline_integrity_defects(v: DraftView) -> list[dict[str, Any]]:
             return before is not after
         return before.media_ref != after.media_ref or after.in_frame != before.in_frame + (frame - before.timeline_start)
 
+    def framing_changes_at(lst: list[Any], frame: int) -> bool:
+        """The linked track changes its effects at ``frame`` (a punch-in starts or ends there)."""
+        before = next((c for c in lst if c.timeline_end_inclusive + 1 == frame), None)
+        after = next((c for c in lst if c.timeline_start == frame), None)
+        return before is not None and after is not None and json.dumps(before.filters, sort_keys=True, default=str) != json.dumps(after.filters, sort_keys=True, default=str)
+
     for tid, lst in (("V1", v.c.v1_clips), ("A1", v.c.a1_clips)):
         other = v.c.a1_clips if tid == "V1" else v.c.v1_clips
         clips = sorted(lst, key=lambda c: c.timeline_start)
@@ -390,7 +396,7 @@ def timeline_integrity_defects(v: DraftView) -> list[dict[str, Any]]:
             same_source = prev.media_ref and prev.media_ref == cur.media_ref and gap == 0
             # A split that follows a real cut on the linked track (a camera switch over continuous dialogue,
             # or a mic switch over a held shot) is a linked edit, not a meaningless one.
-            linked_cut = source_changes_at(other, cur.timeline_start)
+            linked_cut = source_changes_at(other, cur.timeline_start) or framing_changes_at(other, cur.timeline_start)
             if same_source and not linked_cut and cur.in_frame == prev.out_frame + 1 and json.dumps(prev.filters, sort_keys=True, default=str) == json.dumps(cur.filters, sort_keys=True, default=str):
                 out.append(_defect("EMPTY_EDIT_POINT", "error", "rough_cut", 0.98, v.s(cur.timeline_start), v.s(cur.timeline_start + 1),
                                    f"Cut on {tid} at {v.s(cur.timeline_start):.2f}s removes nothing (the next clip continues the same source)", "timeline structure",
@@ -990,11 +996,28 @@ def punch_in_ops(v: DraftView, start_sec: float, end_sec: float, *, scale: float
     """
     if not 1.02 <= scale <= 1.5:
         raise ValueError("A punch-in scales the picture by 1.02-1.5")
+    # Framing changes in the pause beside a word, never in the middle of one (as an editor punches in on a phrase)
+    spans = _word_spans(v)
+    if spans:
+        start_sec, end_sec = snap_out_of_words(v, start_sec, spans), snap_out_of_words(v, end_sec, spans)
     f0, f1 = v.f(start_sec), v.f(end_sec)
     if f1 - f0 < max(2, round(0.5 * v.fps)):
         raise ValueError("A punch-in needs at least half a second")
     rect = punch_in_rect(int(v.c.width), int(v.c.height), scale)
     ops: list[dict[str, Any]] = []
+    # Picture and sound stay one clip list (T1.5): the dialogue is split at the same frames (and nothing else), following
+    # the pieces each split creates. Marked as linked so they carry the picture edit's permission.
+    sound = [[c.clip_id, c.timeline_start, c.timeline_end_inclusive + 1] for c in sorted(v.c.a1_clips, key=lambda c: c.timeline_start)]
+
+    def split_sound(frame: int, picture_id: str) -> None:
+        for piece in sound:
+            if piece[1] < frame < piece[2]:
+                new_id = _uid(v, f"{piece[0]}_p{frame}")
+                ops.append({"type": "split_clip", "clip_id": piece[0], "params": {"split_frame": frame, "new_clip_id": new_id}, "_linked_from": picture_id})
+                sound.append([new_id, frame, piece[2]])
+                piece[2] = frame
+                return
+
     for c in sorted(v.c.v1_clips, key=lambda c: c.timeline_start):
         a, b = c.timeline_start, c.timeline_end_inclusive + 1
         lo, hi = max(a, f0), min(b, f1)
@@ -1003,9 +1026,11 @@ def punch_in_ops(v: DraftView, start_sec: float, end_sec: float, *, scale: float
         mid = c.clip_id
         if lo > a:
             mid = _uid(v, f"{c.clip_id}_p{lo}")
-            ops.append({"type": "split_clip", "clip_id": c.clip_id, "params": {"split_frame": lo, "new_clip_id": mid}})
+            ops.append({"type": "split_clip", "clip_id": c.clip_id, "params": {"split_frame": lo, "new_clip_id": mid, "unlinked": True}})
+            split_sound(lo, c.clip_id)
         if hi < b:
-            ops.append({"type": "split_clip", "clip_id": mid, "params": {"split_frame": hi, "new_clip_id": _uid(v, f"{c.clip_id}_q{hi}")}})
+            ops.append({"type": "split_clip", "clip_id": mid, "params": {"split_frame": hi, "new_clip_id": _uid(v, f"{c.clip_id}_q{hi}"), "unlinked": True}})
+            split_sound(hi, c.clip_id)
         ops.append({"type": "add_effect", "clip_id": mid, "track_id": "V1",
                     "params": {"mlt_service": "qtblend", "kdenlive_id": "qtblend", "properties": {"rect": rect, "compositing": 0, "distort": 0}, "punch_in": scale}})
     return ops

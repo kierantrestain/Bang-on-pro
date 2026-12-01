@@ -753,12 +753,16 @@ def test_punch_in_scales_only_the_range_framed_for_a_talking_head(tmp_path: Path
     media = tmp_path / "w.mp4"
     media.write_bytes(b"0")
     st = _state(tmp_path, media)
+    st.transcript_segments = []  # the split mechanics (edges are moved out of words separately: snap_out_of_words)
     v = DraftView(st, _single_cam_compiled())  # three 150-frame clips at 0, 150, 300
     ops = punch_in_ops(v, v.s(200), v.s(260), scale=1.1)
-    kinds = [o["type"] for o in ops]
-    assert kinds == ["split_clip", "split_clip", "add_effect"], ops
-    assert ops[0]["params"]["split_frame"] == 200 and ops[1]["params"]["split_frame"] == 260
-    assert ops[2]["clip_id"] == ops[0]["params"]["new_clip_id"] and ops[2]["params"]["properties"]["rect"].startswith("0=")
+    picture = [o for o in ops if o["type"] == "split_clip" and not o.get("_linked_from")]
+    sound = [o for o in ops if o["type"] == "split_clip" and o.get("_linked_from")]
+    effect = [o for o in ops if o["type"] == "add_effect"]
+    assert [o["params"]["split_frame"] for o in picture] == [200, 260] and all(o["params"].get("unlinked") for o in picture), ops
+    # the sound is split at the same frames, piece by piece, so picture and sound stay one clip list (T1.5)
+    assert [o["params"]["split_frame"] for o in sound] == [200, 260] and sound[1]["clip_id"] == sound[0]["params"]["new_clip_id"], ops
+    assert len(effect) == 1 and effect[0]["clip_id"] == picture[0]["params"]["new_clip_id"] and effect[0]["params"]["properties"]["rect"].startswith("0=")
     with pytest.raises(ValueError):
         punch_in_ops(v, 1.0, 1.1)  # under half a second
 
