@@ -87,6 +87,25 @@ def project_summary(path: Path) -> dict:
     return {"profile": f"{prof.get('width')}x{prof.get('height')} @ {prof.get('frame_rate_num')}/{prof.get('frame_rate_den')}", "sequences": sequences}
 
 
+def markers_on_cut(path: Path) -> dict:
+    """Timeline markers (guides) of a saved project, and those after the edited sequence's last frame.
+
+    A marker shows a moment of the cut, so none may sit past its end (V1.8: transcription markers left at
+    footage times put 31 markers on a 62 s cut, the last at 88 s).
+    """
+    from tests.bangonpro.acceptance.timeline_inspect import read_kdenlive
+
+    end = read_kdenlive(path).duration_frames
+    guides = []
+    for t in ET.parse(path).getroot().findall("tractor"):
+        for p in t.findall("property"):
+            if p.get("name") == "kdenlive:sequenceproperties.guides" and (p.text or "").strip():
+                guides += json.loads(p.text)
+    outside = [g for g in guides if int(g.get("pos", 0)) >= end]
+    return {"count": len(guides), "cut_frames": end, "outside_cut": len(outside),
+            "outside_samples": [f"{g.get('comment', '')} @ {g.get('pos')}" for g in outside[:5]]}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--app", required=True, help="path to 'Bang On Pro.app' (never the owner's installed copy's settings: the home is isolated)")
@@ -141,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         result = t1_checks(read_kdenlive(work / "applied.kdenlive"), probe(src), words, decode_audio(src))
         checks = {"summary": summarise(result), "checks": result}
 
+    markers = markers_on_cut(work / "applied.kdenlive") if (work / "applied.kdenlive").exists() else None
     applied_ok = bool(apply_result and apply_result.get("status") == "ok")
     failed_steps = [r for r in (apply_result or {}).get("results", []) if not r.get("applied")]
     doc = {
@@ -154,6 +174,7 @@ def main(argv: list[str] | None = None) -> int:
             "adopted_current_sequence": any((r.get("metadata") or {}).get("adopted_current_sequence") for r in apply_result.get("results", [])),
         },
         "projects": projects,
+        "markers": markers,
         "t1": checks,
         "applied": applied_ok,
     }
@@ -164,6 +185,10 @@ def main(argv: list[str] | None = None) -> int:
     lines += ["| Project | Profile | Sequences (tracks / clips) |", "|---|---|---|"]
     for name, p in projects.items():
         lines.append(f"| {name} | {p['profile']} | " + "; ".join(f"{s['name']}: {s['tracks']} / {s['clips']}" for s in p["sequences"]) + " |")
+    if markers:
+        lines += ["", f"**Markers on the applied cut: {'PASS' if not markers['outside_cut'] else 'FAIL'}** ({markers['count']} markers, "
+                  f"{markers['outside_cut']} after the cut's last frame {markers['cut_frames']})"
+                  + (f": {'; '.join(markers['outside_samples'])}" if markers["outside_cut"] else "")]
     if checks:
         lines += ["", f"**T1 on the applied cut: {'PASS' if checks['summary']['passed'] else 'FAIL'}** (failed: {', '.join(checks['summary']['failed']) or 'none'})", "",
                   "| Check | Result | Measured | Limit |", "|---|---|---|---|"]
@@ -172,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
             lines.append(f"| {c['id']} {c['name']} | {res} | {c['value']} | {c['threshold']} |")
     (out / "result.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n".join(lines))
-    return 0 if applied_ok and checks and checks["summary"]["passed"] else 1
+    return 0 if applied_ok and checks and checks["summary"]["passed"] and markers and not markers["outside_cut"] else 1
 
 
 if __name__ == "__main__":
