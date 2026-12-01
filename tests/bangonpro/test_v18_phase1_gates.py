@@ -527,3 +527,9 @@ def test_word_heard_in_silence_is_not_speech(monkeypatch: pytest.MonkeyPatch) ->
     assert any(abs(a - 2.0) < 0.02 and abs(b - 6.0) < 0.02 for a, b in gaps), gaps
     heard = ep.audible_words(st, [w for s in st.transcript_segments for w in s.words])
     assert [w["word"] for w in heard] == ["how", "you", "Honestly"]
+    # the CI case: the fake word starts exactly where the last real word's sound ends (its tail reaches in)
+    st.transcript_segments[0] = _seg("a", "Host", 1.0, 2.6, [("how", 1.0, 1.4), ("you", 1.4, 1.98), ("about.", 1.98, 2.6)])
+    words = ep.refined_words(st)
+    assert words[2][1] - words[2][0] < 1e-6, words
+    gaps = ep._word_gaps(st, 0.0, 12.0, words)
+    assert any(abs(a - 2.0) < 0.02 and abs(b - 6.0) < 0.02 for a, b in gaps), gaps

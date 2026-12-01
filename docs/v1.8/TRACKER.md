@@ -44,6 +44,7 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T1 captions variant ("…and add captions") | **FAIL T1.7 only** (every other check passes): captions now follow measured word edges; most cues are within 5 frames, the worst is 18 frames (limit 2) | `docs/evidence/v1.8/phase1/T1b-captions/result.md` |
 | T5 QC seeded faults | **PASS** (synthetic media, real compiled timeline) | `tests/bangonpro/test_v18_phase1_gates.py::test_t5_*` |
 | T4 apply / rollback | **Partial**: export removed from approved batches (C++); atomic rollback not yet re-engineered or GUI-tested | — |
+| T4 apply / rollback in the app | **Accept & apply works** in the CI-built app (57/57 steps, Undo exact) after four fixes; the applied cut fails T1.1 (profile not switched) and T1.3c (one word, from 25 fps rounding), and lands on new tracks while an empty "AI Sequence" is shown | `docs/evidence/v1.8/phase2/T4/in-app-accept-and-apply.md` |
 | T3 free-form requests | **Started**: four requests on FX3 (move a section, add a title, zoom on a phrase, end on a line) carried out by the Director and judged by the harness; one exposed a clipped word (fixed). The full T3 set is not yet run | `docs/evidence/v1.8/phase2/T3/` |
 | V1.7 long-form journey (10 min, 3 cameras) | **PASS on macOS** at checkpoint 2 (it failed on the v1.7 baseline on macOS too: dead air in 13 places) | `tests/bangonpro/run_v17_longform.py` (CI runs it on Linux) |
 | T2, T6–T15 | Not started | — |
@@ -249,7 +250,10 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   cut-off question, a lettered word the punctuation rule could not catch, so a 1.3 s pause stayed. A word with no
   sustained sound anywhere around it is not speech: `refined_words` collapses it like a punctuation token, and the
   cut-safety checks use `audible_words` (when a recording has almost no detectable sound the words are left alone).
-  Reproduced locally with only the tiny model installed: the journey now passes. The memory check ("RSS grew by
+  Reproduced locally with only the tiny model installed: the journey now passes. On the macOS runner a second
+  form remained: the fake word began exactly where the previous word's sound ended, so the tail of real sound
+  in its first frames hid it. Words whose only sound is the previous word's tail (under 20% of the span, nothing
+  just after) are found before refining, and no longer cap their neighbour's end. The memory check ("RSS grew by
   more than 512 MB across a revision") failed once locally, as it does on the v1.7 baseline; it passes on Linux CI.
 - **Next**: the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
   model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).

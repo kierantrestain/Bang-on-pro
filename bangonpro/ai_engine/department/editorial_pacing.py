@@ -31,6 +31,7 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 from __future__ import annotations
 
 import bisect
+import itertools
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -301,7 +302,29 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
     offset = to_cam(0.0)
     out: list[tuple[float, float]] = []
     soundless: set[int] = set()
+    # Words ASR heard in silence, found before refining so they never bound a real neighbour: the only sound
+    # in the span is the previous word's tail (a run that began before it and ends inside it), under 20% of
+    # the span, with nothing right after (macOS CI long-form journey: Whisper tiny's "about." began exactly
+    # where the host's "you" ended).
     for k, (s, e) in enumerate(raw):
+        if timed[k][2]:
+            continue
+        w0, w1 = max(0, int(to_cam(s) / ENERGY_WINDOW_SEC)), min(len(sustained), int(np.ceil(to_cam(e) / ENERGY_WINDOW_SEC)))
+        span = sustained[w0:w1]
+        after = sustained[w1:min(len(sustained), w1 + int(WORD_SEARCH_SEC / ENERGY_WINDOW_SEC))]
+        if span.size and span[0] and w0 > 0 and sustained[w0 - 1] and float(span.mean()) < 0.2 and not after.any():
+            quiet = np.flatnonzero(~span)
+            if quiet.size and not span[quiet[0]:].any():
+                soundless.add(k)
+    real = [k for k in range(len(raw)) if not timed[k][2] and k not in soundless]
+    next_real: dict[int, float] = {}
+    for a_k, b_k in itertools.pairwise(real):
+        next_real[a_k] = raw[b_k][0]
+    for k, (s, e) in enumerate(raw):
+        if k in soundless:
+            p = out[-1][1] if out else s
+            out.append((p, p))
+            continue
         if timed[k][2]:
             # A token with no letters or digits ("-" for a cut-off, a lone "...") is not speech: ASR
             # gives it the silence next to a word, which would otherwise hold a pause open by up to
@@ -310,7 +333,7 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
             out.append((p, p))
             continue
         lo = max(s - WORD_SEARCH_SEC, out[-1][1] if out else 0.0)
-        hi = min(e + WORD_SEARCH_SEC, raw[k + 1][0] if k + 1 < len(raw) else e + WORD_SEARCH_SEC)
+        hi = min(e + WORD_SEARCH_SEC, next_real.get(k, e + WORD_SEARCH_SEC))
         a = max(0, int((to_cam(lo)) / ENERGY_WINDOW_SEC))
         b = min(len(sustained), int(np.ceil(to_cam(hi) / ENERGY_WINDOW_SEC)))
         idx = np.flatnonzero(sustained[a:b]) if b > a else np.array([], dtype=int)
@@ -364,7 +387,7 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
         # Sound running past the search edge belongs to the word: follow it (up to 0.3 s more), but never
         # into the neighbouring word's ASR span.
         prev_end = out[-1][1] if out else 0.0
-        nxt = raw[k + 1][0] if k + 1 < len(raw) else float("inf")
+        nxt = next_real.get(k, float("inf"))
         if i0 == a:
             while i0 > 0 and sustained[i0 - 1] and (a - (i0 - 1)) * ENERGY_WINDOW_SEC <= 0.3 and (i0 - 1) * ENERGY_WINDOW_SEC - offset > prev_end:
                 i0 -= 1

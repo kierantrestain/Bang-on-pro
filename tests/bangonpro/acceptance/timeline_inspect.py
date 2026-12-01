@@ -9,6 +9,7 @@ time with a rounded frame rate.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from fractions import Fraction
 from pathlib import Path
@@ -148,6 +149,22 @@ def read_kdenlive(path: str | Path) -> Timeline:
         v_count = i
     del a_count, v_count
 
+    fps = Fraction(int(prof.get("frame_rate_num")), int(prof.get("frame_rate_den")))
+
+    def frames(value: str | None) -> int:
+        """An MLT time: frames ("900"), clock ("00:00:15.000", as Kdenlive saves) or SMPTE ("00:00:15:00")."""
+        v = (value or "0").strip()
+        if re.fullmatch(r"-?\d+", v):
+            return int(v)
+        m = re.fullmatch(r"(\d+):(\d+):(\d+(?:\.\d+)?)", v)
+        if m:
+            secs = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + Fraction(m.group(3))
+            return round(secs * fps)
+        m = re.fullmatch(r"(\d+):(\d+):(\d+)[:;](\d+)", v)
+        if m:
+            return round((int(m.group(1)) * 3600 + int(m.group(2)) * 60 + int(m.group(3))) * fps) + int(m.group(4))
+        raise ValueError(f"unrecognised MLT time {value!r}")
+
     for t in tracks:
         pl = playlists.get(t.playlist_id)
         if pl is None:
@@ -155,12 +172,12 @@ def read_kdenlive(path: str | Path) -> Timeline:
         pos = 0
         for item in pl:
             if item.tag == "blank":
-                n = int(item.get("length"))
+                n = frames(item.get("length"))
                 t.items.append(Gap(t.name, pos, n))
                 pos += n
             elif item.tag == "entry":
                 prod = item.get("producer")
-                inn, out = int(item.get("in")), int(item.get("out"))
+                inn, out = frames(item.get("in")), frames(item.get("out"))
                 t.items.append(Clip(t.name, prod, resources.get(prod, ""), inn, out, pos))
                 pos += out - inn + 1
     return Timeline(str(path), int(prof.get("frame_rate_num")), int(prof.get("frame_rate_den")), int(prof.get("width")), int(prof.get("height")), tracks)
