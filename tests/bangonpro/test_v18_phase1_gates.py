@@ -816,3 +816,27 @@ def test_director_graphics_never_show_template_placeholders(tmp_path: Path) -> N
         graphic_ops(v, "comparison", "x", start_sec=1.0, duration_sec=3.0)
     ops = graphic_ops(v, "numbered_list", "1. a\n2. b", start_sec=1.0, duration_sec=4.0)
     assert ops[1]["type"] == "add_effect" and ops[1]["params"]["mlt_service"] == "qtblend"  # animated like every graphic
+
+
+def test_vertical_clips_get_subject_boxes_when_ingest_did_not_sample(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """T10 "the 9:16 preset keeps the face framed": shorts asked for in a revision were cropped at the centre ("no subject
+    evidence") because ingest had not sampled the pictures. Distribution samples them on demand, through the same cache."""
+    from types import SimpleNamespace
+
+    from bangonpro.ai_engine.department import agents, media_visual
+
+    media = tmp_path / "w.mp4"
+    media.write_bytes(b"0")
+    st = _state(tmp_path, media)
+    calls: list[str] = []
+    sample = {"samples": {"t": [0.0, 2.0], "box": [[0.4, 0.2, 0.6, 0.7], [0.42, 0.2, 0.62, 0.7]]}, "sampling": {"samples": 2}}
+    monkeypatch.setattr(media_visual, "analyse_camera", lambda path, **kw: calls.append(path) or sample)
+    store: dict[str, object] = {}
+    cache = SimpleNamespace(get=lambda kind, ver, key: store.get(str(key)), put=lambda kind, ver, key, val: store.__setitem__(str(key), val))
+    ctx = SimpleNamespace(state=st, cache=cache, token=SimpleNamespace(check=lambda _m: None))
+    agents._ensure_visual_analysis(ctx)
+    boxes = st.metadata["visual_analysis"]["cam"]["samples"]["box"]
+    assert calls == [str(media)] and boxes and boxes[0][0] == 0.4
+    st.metadata.pop("visual_analysis")
+    agents._ensure_visual_analysis(ctx)  # served from the cache the second time
+    assert calls == [str(media)] and st.metadata["visual_analysis"]["cam"]["samples"]["box"]

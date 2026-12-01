@@ -1382,6 +1382,36 @@ def _punch_in_jump_cuts(st: ProjectAnalysisState, b: Any) -> list[str]:
     return out
 
 
+def _ensure_visual_analysis(ctx: AgentContext) -> None:
+    """Subject boxes for reframing when ingest did not sample the pictures (V1.8, T10 "the 9:16 preset keeps the face framed").
+
+    Ingest samples pictures only when a visual agent is active from the start; vertical clips asked for later (a
+    revision) were cropped at the centre with "no subject evidence". Same sampler and cache key as ingest.
+    """
+    from bangonpro.ai_engine.department.media_visual import (
+        VISUAL_VERSION,
+        analyse_camera,
+        decimate,
+        to_master_clock,
+    )
+
+    st = ctx.state
+    interval = (st.profile.get("colour_rules", {}) or {}).get("visual_sample_interval_sec")
+    va: dict[str, Any] = {}
+    for cam, a in st.media_assets.items():
+        if not a.has_video or not a.file_path:
+            continue
+        ctx.token.check(f"visual sampling {cam}")
+        key = {"sha": a.sha256, "interval": interval, "w": a.width, "h": a.height, "dur": a.duration_sec}
+        src = ctx.cache.get("visual_samples", VISUAL_VERSION, key)
+        if not src:
+            src = decimate(analyse_camera(a.file_path, duration=float(a.duration_sec), width=int(a.width), height=int(a.height), interval_sec=interval))
+            ctx.cache.put("visual_samples", VISUAL_VERSION, key, src)
+        va[cam] = to_master_clock(src, st.sync_result, cam, [])
+    if va:
+        st.metadata["visual_analysis"] = va
+
+
 def run_vfx(ctx: AgentContext) -> AgentOutcome:
     from PIL import Image
 
@@ -1638,6 +1668,8 @@ def run_distribution(ctx: AgentContext) -> AgentOutcome:
     if want_hl and not (master and Path(master).is_file()):
         review.append("Highlight reel planned but not rendered (master export not requested/approved)")
     social_clips = st.metadata.get("social_clips") or []
+    if want_social and social_clips and st.rough_cut_shots and not st.metadata.get("visual_analysis"):
+        _ensure_visual_analysis(ctx)
     if want_social and social_clips and st.rough_cut_shots:
         # V1.3: subject-aware 9:16 clips as editable native projects; proxies are rendered and checked
         from bangonpro.ai_engine.commands import validate_timeline_command_batch
