@@ -1368,11 +1368,17 @@ class ProductionJob:
         return self.doc["locked_ranges"]
 
     def undo_revision(self) -> dict[str, Any]:
-        """Restore the draft exactly as it was before the most recent revision."""
-        revs = [r for r in self.doc.get("revisions", []) if r.get("snapshot") and not r.get("undone")]
+        """Restore the draft exactly as it was before the most recent revision.
+
+        A revision is either one the built-in rules carried out (restored from its snapshot) or a request the
+        agents carried out (``kind: agents``): every edit of that task is undone together, as one step.
+        """
+        revs = [r for r in self.doc.get("revisions", []) if (r.get("snapshot") or r.get("kind") == "agents") and not r.get("undone")]
         if not revs:
             raise ValueError("No revision to undo")
         last = revs[-1]
+        if last.get("kind") == "agents":
+            return self._undo_agents_revision(last)
         snap = Path(last["snapshot"])
         saved = json.loads((snap / "job.json").read_text(encoding="utf-8"))
         shutil.rmtree(self.ckpt_dir, ignore_errors=True)
@@ -1391,6 +1397,29 @@ class ProductionJob:
         self._event("executive", "revision_undone", {"revision": last["revision"]})
         self._save(force=True)
         return last
+
+    def _undo_agents_revision(self, last: dict[str, Any]) -> dict[str, Any]:
+        from bangonpro.ai_engine.department.edit_layer import EditLayer
+
+        layer = EditLayer(self.draft_dir)
+        entries = [e for e in layer.active_entries() if e.get("task_id") == last["task_id"]]
+        if any(e.get("approved") for e in entries):
+            raise ValueError("Some of these edits were approved by the editor; undo them in Bang On Pro")
+        for e in entries:
+            e["undone"] = True
+            layer.doc.setdefault("redo", []).append(e["entry_id"])
+        if entries:
+            rev = layer.bump()
+            layer.log("user", "undo", f"undo request '{str(last.get('instruction', ''))[:80]}' ({len(entries)} edits)", revision=rev)
+            layer.save()
+        for r in self.doc.get("revisions", []):
+            if r["revision"] == last["revision"]:
+                r["undone"] = True
+        self.state = self._latest_state()
+        self.rebuild_draft(self.state)
+        self._event("executive", "revision_undone", {"revision": last["revision"], "edits_undone": len(entries)})
+        self._save(force=True)
+        return {**last, "edits_undone": len(entries)}
 
     def rollback(self, agent_id: str) -> dict[str, Any]:
         """Discard every agent after ``agent_id`` and restore the draft to that checkpoint."""

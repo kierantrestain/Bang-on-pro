@@ -51,7 +51,9 @@ def run_department(brief: str, source: Path, job_root: Path, job_id: str, model_
 
 def pick_project(job_dir: Path) -> Path:
     draft = job_dir / "draft"
-    cands = sorted(draft.glob("*_draft.kdenlive")) or sorted(draft.glob("*.kdenlive"))
+    # "._name" files are macOS resource forks written on ExFAT/FAT drives, not projects.
+    real = [p for p in sorted(draft.glob("*.kdenlive")) if not p.name.startswith("._")]
+    cands = [p for p in real if p.name.endswith("_draft.kdenlive")] or real
     if not cands:
         raise FileNotFoundError(f"no .kdenlive in {draft}")
     return cands[0]

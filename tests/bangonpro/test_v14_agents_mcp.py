@@ -492,6 +492,47 @@ def test_a_failed_step_is_never_reported_as_verified(job: Any) -> None:
 
 
 @needs_media
+def test_a_request_the_agents_carried_out_is_undone_as_one_step(job: Any) -> None:
+    """T3: every request is undoable as one step. A Director request that made two edits (a title and a cut)
+    used to need two agent undos; "Undo last revision" now removes both and restores the draft exactly."""
+    from bangonpro.ai_engine.department import ProductionJob
+    from bangonpro.ai_engine.department.edit_layer import EditLayer
+    from bangonpro.ai_engine.mcp.__main__ import instruct
+    from bangonpro.ai_engine.mcp.reasoning import ScriptedReasoner
+
+    before = Path(ProductionJob(job.dir).doc["artifacts"]["kdenlive_project"]).read_bytes()
+    plan = {"understanding": "title the opening and lose a pause", "agents": ["graphics", "rough_cut"],
+            "steps": [{"tool": "bop_add_title", "args": {"agent": "graphics", "text": "Episode 12", "start": 0.5, "duration": 2.0}},
+                      {"tool": "bop_remove_range", "args": {"agent": "rough_cut", "start": 8.0, "end": 8.6}}],
+            "expect": [{"check": "title_at", "t": 1.0, "text": "Episode 12"}]}
+    out = instruct(str(job.dir), "put a title up front saying Episode 12 and tighten that bit", reasoner=ScriptedReasoner([plan]))
+    assert out["path"] == "reasoning" and out["result"]["edits"] >= 2, json.dumps(out.get("trace"), default=str)[:2000]
+    j = ProductionJob(job.dir)
+    rev = j.doc["revisions"][-1]
+    assert rev["kind"] == "agents" and rev["task_id"] == out["task_id"] and rev["edits"] == out["result"]["edits"]
+    assert Path(j.doc["artifacts"]["kdenlive_project"]).read_bytes() != before
+    undone = j.undo_revision()
+    assert undone["edits_undone"] == out["result"]["edits"]
+    assert not [e for e in EditLayer(j.draft_dir).active_entries() if e.get("task_id") == out["task_id"]]
+    after = ProductionJob(job.dir)
+    assert after.doc["revisions"][-1]["undone"] is True
+    assert "Episode 12" not in Path(after.doc["artifacts"]["kdenlive_project"]).read_text(encoding="utf-8")
+    assert _clip_rows(Path(after.doc["artifacts"]["kdenlive_project"])) == _clip_rows_from_bytes(before)
+
+
+def _clip_rows(path: Path) -> list[tuple[str, int, int]]:
+    return _clip_rows_from_bytes(path.read_bytes())
+
+
+def _clip_rows_from_bytes(data: bytes) -> list[tuple[str, int, int]]:
+    """(playlist, in, out) of every clip entry: the cut, independent of ids the emitter regenerates."""
+    import defusedxml.ElementTree as DET
+
+    root = DET.fromstring(data)
+    return [(pl.get("id"), int(e.get("in", 0)), int(e.get("out", 0))) for pl in root.iter("playlist") for e in pl.findall("entry")]
+
+
+@needs_media
 def test_offline_behaviour_and_rules_path_are_unchanged(job: Any) -> None:
     from bangonpro.ai_engine.department import ProductionJob
     from bangonpro.ai_engine.mcp.__main__ import instruct

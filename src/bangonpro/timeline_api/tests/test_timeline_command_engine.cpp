@@ -358,6 +358,7 @@ void TestTimelineCommandEngine::testAtomicRollbackMidBatch()
     QCOMPARE(engine.currentRevision(), 1);
 
     const QJsonObject stateBefore = backend->exportStateJson();
+    const int undoDepthBefore = engine.undoDepth();
 
     // Batch of 3 operations: op #1 and op #2 succeed, op #3 fails mid-flight (nonexistent clip).
     TimelineCommandBatch failing = makeBaseBatch(QStringLiteral("req-atomic-fail"), 1);
@@ -397,6 +398,15 @@ void TestTimelineCommandEngine::testAtomicRollbackMidBatch()
     QVERIFY(!backend->hasTrack(QStringLiteral("V-temp")));
     QVERIFY(!backend->hasClip(QStringLiteral("clip-temp")));
     QCOMPARE(backend->exportStateJson(), stateBefore);
+
+    // T4: the undo stack and the edit counter are exactly as before too. Nothing of the failed batch can be
+    // undone, and one undo reverts the batch before it, as if the failed batch had never been sent.
+    QCOMPARE(engine.undoDepth(), undoDepthBefore);
+    QVERIFY(engine.canUndo());
+    QCOMPARE(engine.undoLastTransaction().status, CommandStatus::Ok);
+    QCOMPARE(engine.undoDepth(), undoDepthBefore - 1);
+    QCOMPARE(engine.currentRevision(), 2);
+    QVERIFY(!backend->hasTrack(QStringLiteral("V-temp")));
 }
 
 void TestTimelineCommandEngine::testApprovalWorkflowAcceptAndReject()

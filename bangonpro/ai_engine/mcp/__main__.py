@@ -24,6 +24,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -138,6 +139,12 @@ def reasoning_fallback(job: str, instruction: str, rec: dict[str, Any], *, allow
         understanding = next((t.get("understanding") for t in reversed(out.get("trace") or []) if t.get("phase") == "plan" and t.get("understanding")), None)
         job_obj.doc["last_revision"] = {"revision": rec["revision"], "instruction": instruction, "status": out["status"], "message": msg, "path": path,
                                         **({"understanding": str(understanding)[:600]} if understanding else {})}
+        # V1.8 (T3 "undoable as one step"): a request the agents carried out is a revision like any other, so
+        # "Undo last revision" removes every edit of its task at once, not one agent edit at a time.
+        if out.get("task_id") and int(res.get("edits") or 0) > 0:
+            job_obj.doc.setdefault("revisions", []).append({"revision": len(job_obj.doc["revisions"]) + 1, "ts_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                                            "instruction": instruction, "status": out["status"], "kind": "agents", "task_id": out["task_id"],
+                                                            "path": path, "edits": int(res.get("edits") or 0)})
         job_obj._save(force=True)
 
     if rec.get("selection_limited"):
