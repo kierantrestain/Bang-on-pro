@@ -91,6 +91,7 @@ from bangonpro.ai_engine.department.worker import (
     worker_alive,
     worker_session,
 )
+from bangonpro.ai_engine.marker_timebase import place_master_markers_on_edit
 from bangonpro.ai_engine.orchestrator import CancellationToken, PipelineCancelledError
 from bangonpro.ai_engine.pipeline import map_inputs_to_profile_cameras
 from bangonpro.ai_engine.planner import (
@@ -284,7 +285,11 @@ class ProductionJob:
         editor_brief = brief
         if opts.edit_type == "social_clips" and not parse_brief_flags(brief).get("social"):
             brief = f"{brief.rstrip()}{'.' if brief.strip() and not brief.rstrip().endswith('.') else ''} Make vertical social clips of the strongest moments.".strip()
-        from bangonpro.ai_engine.department.brief_coverage import brief_coverage, interpret_unhandled, job_reasoning_summary
+        from bangonpro.ai_engine.department.brief_coverage import (
+            brief_coverage,
+            interpret_unhandled,
+            job_reasoning_summary,
+        )
 
         coverage = brief_coverage(editor_brief)
         if opts.provider_config is None:
@@ -1078,6 +1083,11 @@ class ProductionJob:
                 nb["operations"] = [op for op in nb["operations"] if op["op_id"] not in drop]
                 if not nb["operations"]:
                     continue
+            # Markers made on the footage's time are shown where that moment plays in the cut.
+            placed = place_master_markers_on_edit([nb], st.kept_master_intervals)
+            if not placed:
+                continue
+            nb = placed[0]
             nb["expected_revision"] = base + len(out)
             out.append(nb)
         return out

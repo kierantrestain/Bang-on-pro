@@ -44,9 +44,9 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T1 captions variant ("…and add captions") | **FAIL T1.7 only** (every other check passes): captions now follow measured word edges; most cues are within 5 frames, the worst is 18 frames (limit 2) | `docs/evidence/v1.8/phase1/T1b-captions/result.md` |
 | T5 QC seeded faults | **PASS** (synthetic media, real compiled timeline) | `tests/bangonpro/test_v18_phase1_gates.py::test_t5_*` |
 | T4 apply / rollback | **Partial**: export removed from approved batches (C++); atomic rollback not yet re-engineered or GUI-tested | — |
-| T4 apply / rollback in the app | **Accept & apply works** in the CI-built app (57/57 steps, Undo exact) after four fixes; the applied cut fails T1.1 (profile not switched) and T1.3c (one word, from 25 fps rounding), and lands on new tracks while an empty "AI Sequence" is shown | `docs/evidence/v1.8/phase2/T4/in-app-accept-and-apply.md` |
+| T4 apply / rollback in the app | **PASS on `8064754fe`** (CI-built DMG): Accept & apply 57/57 steps into Sequence 1, project switched to 3840x2160 @ 60000/1001, every T1 check passes on the applied cut (T1.3c included), Undo leaves an empty timeline. Seen on its screenshot and fixed after it (not yet re-run in the app): transcription markers at footage times, and Kdenlive's stale "switch profile?" question | `docs/evidence/v1.8/phase2/T4/in-app-accept-and-apply.md` |
 | T3 free-form requests | **Started**: four requests on FX3 (move a section, add a title, zoom on a phrase, end on a line) carried out by the Director and judged by the harness; one exposed a clipped word (fixed). The full T3 set is not yet run | `docs/evidence/v1.8/phase2/T3/` |
-| V1.7 long-form journey (10 min, 3 cameras) | **PASS on macOS** at checkpoint 2 (it failed on the v1.7 baseline on macOS too: dead air in 13 places) | `tests/bangonpro/run_v17_longform.py` (CI runs it on Linux) |
+| V1.7 long-form journey (10 min, 3 cameras) | **PASS on macOS locally and on Linux CI**. **macOS CI fails** at `8064754fe`: production now passes (the dead air of earlier runs is gone), but the revision ("Tighten the opening…") ends `completed_with_errors` with no QC block, so an agent failed; the report did not say which (it now does) | `tests/bangonpro/run_v17_longform.py` |
 | T2, T6–T15 | Not started | — |
 
 T1 passes in the headless department pipeline. It still has to be confirmed **in the running app**
@@ -260,5 +260,24 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   in its first frames hid it. Words whose only sound is the previous word's tail (under 20% of the span, nothing
   just after) are found before refining, and no longer cap their neighbour's end. The memory check ("RSS grew by
   more than 512 MB across a revision") failed once locally, as it does on the v1.7 baseline; it passes on Linux CI.
-- **Next**: the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
+- **In-app run on `8064754fe` passes** (see the T4 row). Two defects found on its screenshot, fixed after it:
+  1. *Markers at footage times*: the transcription agent runs before the cut, so its 31 markers (setup delay,
+     sections, diarisation reviews) were at footage times; on the 62 s cut the last sat at 88 s. Its markers now say
+     `timebase: master`, and every output (the batches the app applies, the engine's project, the department draft)
+     places them on the edit with the rough cut's own mapping (`ai_engine/marker_timebase.py`). Section markers are
+     dropped (the rough cut places its own copy); review markers on removed speech are dropped; setup and take
+     markers whose moment was cut sit at the edit point that replaced it. The agents' records stay in footage time,
+     so a re-run of the cut never maps a marker twice. Tests `test_footage_time_markers_are_placed_on_the_edit`,
+     `test_transcription_markers_are_marked_as_footage_time`. Not covered: an agent edit made after the cut
+     (MCP remove/move range) does not move these markers.
+     Also: 30 of those markers were "Review Diarisation: cam_wide", a low *speaker attribution* score on a
+     recording with one speaker. With one speaker there is nothing to attribute, so no such marker is made
+     (overlap markers still are; the segment's low-confidence flag itself is unchanged).
+  2. *Stale "Switch to clip profile?" question*: Kdenlive's Bin kept asking after the AI had switched the format;
+     clicking Switch would have reloaded the project. The bridge's format switch now hides it
+     (`Bin::hideMessage`, a small addition to Kdenlive's Bin).
+- **macOS CI** (`build-macos-arm64.yml`) has failed on every commit of this branch in its Python QA step: first
+  RESIDUAL_DEAD_AIR in the long-form journey (fixed by the words-heard-in-silence work), now the journey's revision
+  step (see the long-form row). The DMG is still built and uploaded, which is how the in-app runs get their app.
+- **Next**: find the agent that fails in the macOS CI revision; the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
   model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).

@@ -1412,6 +1412,7 @@ def run_transcribe_diarise_agent(
             timeline_start=0,
             params={
                 "category": "setup_trim",
+                "timebase": "master",
                 "category_index": 1,
                 "frame": 0,
                 "label": f"Setup Delay Detected ({setup_delay_sec:.2f}s)",
@@ -1431,6 +1432,7 @@ def run_transcribe_diarise_agent(
             timeline_start=f_end,
             params={
                 "category": "take_boundary",
+                "timebase": "master",
                 "category_index": 1,
                 "frame": f_end,
                 "take_number": take_idx,
@@ -1455,6 +1457,7 @@ def run_transcribe_diarise_agent(
             timeline_start=sec_f,
             params={
                 "category": "section",
+                "timebase": "master",
                 "category_index": 2,
                 "frame": sec_f,
                 "label": f"{sec.label} ({sec.dominant_speaker})",
@@ -1467,8 +1470,11 @@ def run_transcribe_diarise_agent(
             rationale=f"Story section '{sec.label}' identified from dialogue pacing",
         )
 
+    # A low diarisation confidence asks "which speaker said this?": with one speaker there is nothing to review
+    # (V1.8, FX3 talking head: 30 "Review Diarisation" markers on a single-speaker cut).
+    several_speakers = len({s.speaker_id for s in segments}) > 1
     for seg in segments:
-        if seg.is_low_confidence or seg.is_overlap:
+        if seg.is_overlap or (seg.is_low_confidence and several_speakers):
             seg_f = state.sec_to_frame(seg.start_sec)
             lbl = (
                 f"Overlap Dialogue: {' & '.join(seg.overlap_speakers)} ({seg.confidence:.2f})"
@@ -1482,6 +1488,7 @@ def run_transcribe_diarise_agent(
                 timeline_start=seg_f,
                 params={
                     "category": "review",
+                    "timebase": "master",
                     "category_index": 5,
                     "frame": seg_f,
                     "label": lbl,
@@ -1509,6 +1516,7 @@ def run_transcribe_diarise_agent(
             timeline_start=0,
             params={
                 "category": "section",
+                "timebase": "master",
                 "category_index": 2,
                 "frame": 0,
                 "label": "Programme Start",

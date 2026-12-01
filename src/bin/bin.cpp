@@ -5178,6 +5178,15 @@ void Bin::slotMessageActionTriggered()
     m_infoMessage->animatedHide();
 }
 
+void Bin::hideMessage(BinMessage::BinCategory category)
+{
+    if (m_currentMessage != category) {
+        return;
+    }
+    m_currentMessage = BinMessage::BinCategory::NoMessage;
+    m_infoMessage->animatedHide();
+}
+
 void Bin::getBinStats(uint *used, uint *unused, qint64 *usedSize, qint64 *unusedSize)
 {
     QList<std::shared_ptr<ProjectClip>> clipList = m_itemModel->getRootFolder()->childClips();

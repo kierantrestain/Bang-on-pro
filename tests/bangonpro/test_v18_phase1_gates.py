@@ -533,3 +533,63 @@ def test_word_heard_in_silence_is_not_speech(monkeypatch: pytest.MonkeyPatch) ->
     assert words[2][1] - words[2][0] < 1e-6, words
     gaps = ep._word_gaps(st, 0.0, 12.0, words)
     assert any(abs(a - 2.0) < 0.02 and abs(b - 6.0) < 0.02 for a, b in gaps), gaps
+
+
+def test_footage_time_markers_are_placed_on_the_edit() -> None:
+    """Markers the transcription agent makes before the cut show where that moment plays in the cut.
+
+    Seen in the app (FX3 "cut all the silences"): 31 transcription markers sat at their footage times, the last
+    at 88 s on a 62 s cut. Kept: 15-30 s and 40-60 s of the footage (edited 0-15 s and 15-35 s), 60 fps.
+    """
+    from bangonpro.ai_engine.marker_timebase import place_master_markers_on_edit
+    from bangonpro.ai_engine.state import TimeInterval
+
+    fps = 60
+
+    def marker(op_id: str, category: str, start_sec: float, end_sec: float | None = None, timebase: str | None = "master") -> dict:
+        params = {"category": category, "label": op_id, "frame": round(start_sec * fps)}
+        if timebase:
+            params["timebase"] = timebase
+        return {"op_id": op_id, "type": "add_marker", "params": params,
+                "frame_range": {"fps_num": fps, "fps_den": 1, "in_frame": round(start_sec * fps), "out_frame": round((end_sec or start_sec) * fps),
+                                "timeline_start": round(start_sec * fps)}}
+
+    transcribe = {"request_id": "t", "operations": [
+        marker("setup", "setup_trim", 0.0, 15.0),       # the trimmed head: shown at the start of the cut
+        marker("section", "section", 15.0, 60.0),       # the rough cut places its own copy: dropped
+        marker("review_kept", "review", 45.0, 47.0),    # in kept material: 45 s -> 20 s
+        marker("review_cut", "review", 35.0, 36.0),     # speech the cut removed: nothing to review, dropped
+        marker("take", "take_boundary", 32.0),          # an interruption the cut removed: at the edit point (15 s)
+    ]}
+    rough = {"request_id": "r", "operations": [marker("own", "section", 1.0, timebase=None)]}
+    kept = [TimeInterval(15.0, 30.0), TimeInterval(40.0, 60.0)]
+
+    out = place_master_markers_on_edit([transcribe, rough], kept)
+    ops = {op["op_id"]: op for b in out for op in b["operations"]}
+    assert set(ops) == {"setup", "review_kept", "take", "own"}
+    assert ops["setup"]["frame_range"]["timeline_start"] == 0
+    assert ops["review_kept"]["frame_range"]["timeline_start"] == 20 * fps
+    assert ops["review_kept"]["frame_range"]["out_frame"] == 22 * fps
+    assert ops["take"]["frame_range"]["timeline_start"] == 15 * fps
+    assert ops["review_kept"]["params"]["timebase"] == "edit" and ops["review_kept"]["params"]["master_sec"] == 45.0
+    assert ops["own"] is rough["operations"][0]  # markers already on the edit are untouched
+    # the agents' own records stay in footage time, so placing twice gives the same result
+    assert transcribe["operations"][2]["frame_range"]["timeline_start"] == 45 * fps
+    assert place_master_markers_on_edit([transcribe, rough], kept) == out
+    # no cut: the footage is the timeline
+    assert place_master_markers_on_edit([transcribe], []) == [transcribe]
+    # a batch whose every marker was cut is dropped rather than left empty
+    assert place_master_markers_on_edit([{"request_id": "x", "operations": [marker("gone", "review", 35.0)]}], kept) == []
+
+
+def test_transcription_markers_are_marked_as_footage_time() -> None:
+    """Every marker the transcription agent emits says it is on the footage's time (the cut does not exist yet)."""
+    import ast
+
+    src = (Path(__file__).resolve().parents[2] / "bangonpro" / "ai_engine" / "agents" / "transcribe_diarise.py").read_text(encoding="utf-8")
+    params = [kw.value for node in ast.walk(ast.parse(src)) if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+              and node.args[0].value == "add_marker" for kw in node.keywords if kw.arg == "params"]
+    assert params, "no add_marker calls found"
+    for p in params:
+        keys = {k.value: v.value for k, v in zip(p.keys, p.values, strict=True) if isinstance(k, ast.Constant) and isinstance(v, ast.Constant)}
+        assert keys.get("timebase") == "master", f"marker without timebase: {keys.get('category')}"

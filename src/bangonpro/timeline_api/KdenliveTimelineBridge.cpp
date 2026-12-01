@@ -8,6 +8,7 @@
 #ifdef BANGONPRO_WITH_KDENLIVE_CORE
 
 #include "assets/model/assetparametermodel.hpp"
+#include "bin/bin.h"
 #include "bin/clipcreator.hpp"
 #include "bin/model/markerlistmodel.hpp"
 #include "bin/model/subtitlemodel.hpp"
@@ -570,11 +571,15 @@ void KdenliveTimelineBridge::composeUndoRedo(Fun localUndo, Fun localRedo)
 namespace {
 // What Kdenlive's own "Switch to clip profile" action does (KdenliveDoc::slotSwitchProfile is a private slot),
 // with public calls: keep proxy, audio-thumbnail and transcode jobs, set the profile, reload the producers.
+// The Bin's "Switch to clip profile?" question, if still showing, has now been answered: it is hidden.
 void switchProjectProfile(const QString &profilePath)
 {
     Core::self()->taskManager.slotCancelJobs(false, {AbstractTask::PROXYJOB, AbstractTask::AUDIOTHUMBJOB, AbstractTask::TRANSCODEJOB});
     Core::self()->setCurrentProfile(profilePath);
     Core::self()->currentDoc()->resetProfile(false);
+    if (Bin *bin = Core::self()->bin()) {
+        bin->hideMessage(BinMessage::BinCategory::ProfileMessage);
+    }
 }
 } // namespace
 

@@ -34,6 +34,7 @@ from bangonpro.ai_engine.commands import (
     TimelineCommandBuilder,
     validate_timeline_command_batch,
 )
+from bangonpro.ai_engine.marker_timebase import place_master_markers_on_edit
 from bangonpro.ai_engine.orchestrator import CancellationToken
 from bangonpro.ai_engine.state import ProjectAnalysisState
 
@@ -1290,7 +1291,7 @@ def run_project_emit_export_stage(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     report_progress(0.15, "Replaying validated Timeline Command API v1 batches")
-    compiled = compile_command_batches(state.command_batches)
+    compiled = compile_command_batches(place_master_markers_on_edit(state.command_batches, state.kept_master_intervals))
 
     report_progress(0.35, "Emitting Kdenlive/MLT .kdenlive project XML")
     kdenlive_path = emit_kdenlive_xml(compiled, out_dir / f"{state.sequence_id}.kdenlive")

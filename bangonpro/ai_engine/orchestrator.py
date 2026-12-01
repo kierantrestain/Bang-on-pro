@@ -416,6 +416,8 @@ class ProductionOrchestrator:
             raise
 
     def _persist_audit_files(self, state: ProjectAnalysisState) -> None:
+        from bangonpro.ai_engine.marker_timebase import place_master_markers_on_edit
+
         out_dir = Path(state.output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -430,7 +432,8 @@ class ProductionOrchestrator:
                     "project_id": state.project_id,
                     "sequence_id": state.sequence_id,
                     "final_revision": state.revision,
-                    "batches": state.command_batches,
+                    # Markers made on the footage's time are shown where that moment plays in the cut.
+                    "batches": place_master_markers_on_edit(state.command_batches, state.kept_master_intervals),
                 },
                 fh,
                 indent=2,

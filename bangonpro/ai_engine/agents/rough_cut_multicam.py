@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 
 from bangonpro.ai_engine.commands import TimelineCommandBuilder
+from bangonpro.ai_engine.marker_timebase import map_master_to_edited_sec
 from bangonpro.ai_engine.orchestrator import CancellationToken
 from bangonpro.ai_engine.state import (
     EditShot,
@@ -83,19 +84,6 @@ def detect_visual_scene_cuts(
         return fallback_cuts, "opencv_hist_fallback"
     except Exception:  # noqa: BLE001
         return [], "none"
-
-
-def map_master_to_edited_sec(
-    master_sec: float,
-    kept_intervals: list[TimeInterval],
-) -> float | None:
-    """Map a timestamp on the master sync timeline to the edited rough-cut timeline."""
-    cursor = 0.0
-    for iv in kept_intervals:
-        if iv.start_sec <= master_sec <= iv.end_sec:
-            return round(cursor + (master_sec - iv.start_sec), 4)
-        cursor += iv.duration_sec
-    return None
 
 
 def _compute_kept_master_intervals(

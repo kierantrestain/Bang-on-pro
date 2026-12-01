@@ -588,9 +588,13 @@ def main(argv: list[str] | None = None) -> int:
                           "export": {**render_rev, "markers": {k: v for k, v in sync_rev.items() if k != "detail"}},
                           "undo_status": undo.get("status") if isinstance(undo, dict) else None, "undo_restored_exactly": restored,
                           "editorial_after_undo_fixes": ev_rev["corrective_fixes_needed"] if ev_rev else None}
+    # Agents that failed or were blocked during the revision: completed_with_errors without a QC block means one of these.
+    failed_rev = {aid: r.get("error") for aid, r in job.doc["agents"].items() if r.get("status") in ("failed", "blocked")}
+    result["revision"]["failed_agents"] = failed_rev
     if rec.get("status") != "draft_ready" or not outside_same:
         blocked_rev = (job.doc.get("qc_blocked") or {}).get("codes") if rec.get("status") == "completed_with_errors" else None
-        failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}" + (f" (QC blocked: {blocked_rev})" if blocked_rev else ""))
+        failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}" + (f" (QC blocked: {blocked_rev})" if blocked_rev else "")
+                        + (f" (agents failed: {failed_rev})" if failed_rev else ""))
     if sync_rev["missing_or_misplaced"] or sync_rev["unexpected_flashes"] or sync_rev["max_av_offset_ms"] > AV_TOLERANCE_MS:
         failures.append(f"post-revision export A/V sync failed: { {k: v for k, v in sync_rev.items() if k != 'detail'} }")
     if not restored:
