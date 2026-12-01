@@ -18,8 +18,10 @@
 #include "doc/docundostack.hpp"
 #include "doc/kdenlivedoc.h"
 #include "effects/effectsrepository.hpp"
+#include "jobs/abstracttask.h"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "profiles/profilemodel.hpp"
+#include "profiles/profilerepository.hpp"
 #include "project/projectmanager.h"
 #include "timeline2/model/timelinefunctions.hpp"
 #include "timeline2/model/timelineitemmodel.hpp"
@@ -29,6 +31,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDebug>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonDocument>
@@ -37,6 +40,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 namespace BangOnPro {
 
@@ -563,6 +567,128 @@ void KdenliveTimelineBridge::composeUndoRedo(Fun localUndo, Fun localRedo)
     };
 }
 
+namespace {
+// What Kdenlive's own "Switch to clip profile" action does (KdenliveDoc::slotSwitchProfile is a private slot),
+// with public calls: keep proxy, audio-thumbnail and transcode jobs, set the profile, reload the producers.
+void switchProjectProfile(const QString &profilePath)
+{
+    Core::self()->taskManager.slotCancelJobs(false, {AbstractTask::PROXYJOB, AbstractTask::AUDIOTHUMBJOB, AbstractTask::TRANSCODEJOB});
+    Core::self()->setCurrentProfile(profilePath);
+    Core::self()->currentDoc()->resetProfile(false);
+}
+} // namespace
+
+void KdenliveTimelineBridge::prepareBatch(const TimelineCommandBatch &batch)
+{
+    // V1.8 (in-app test on 4K 59.94 footage): an agent's cut built on an empty project landed on four extra tracks
+    // of the current sequence while an empty "AI Sequence" was opened, and the project stayed at Kdenlive's default
+    // HD 1080p 25 fps (cuts rounded to 25 fps frames clipped a word). When the batch creates a sequence and the
+    // current one is empty, the project takes the requested format (Kdenlive's own "Switch to clip profile") and
+    // the batch fills the current sequence. With an edit already on the timeline nothing changes here.
+    m_adoptCurrentSequence = false;
+    m_profileBeforeBatch.clear();
+    const TimelineOperation *create = nullptr;
+    for (const TimelineOperation &op : batch.operations) {
+        if (op.type == QStringLiteral("create_sequence")) {
+            create = &op;
+            break;
+        }
+    }
+    if (create == nullptr || !Core::self() || !Core::self()->currentDoc()) {
+        return;
+    }
+    const std::shared_ptr<TimelineItemModel> active = resolveTimeline(batch.sequenceId);
+    if (!active || active->getClipsCount() > 0) {
+        return;
+    }
+    m_adoptCurrentSequence = true;
+
+    const int wantW = create->params.value(QStringLiteral("width")).toInt();
+    const int wantH = create->params.value(QStringLiteral("height")).toInt();
+    const int wantNum = create->params.value(QStringLiteral("fps_num")).toInt();
+    const int wantDen = qMax(1, create->params.value(QStringLiteral("fps_den")).toInt(1));
+    const std::unique_ptr<ProfileModel> &current = Core::self()->getCurrentProfile();
+    if (wantW <= 0 || wantH <= 0 || wantNum <= 0 || !current) {
+        return;
+    }
+    const bool differs = current->width() != wantW || current->height() != wantH ||
+                         qint64(current->frame_rate_num()) * wantDen != qint64(wantNum) * current->frame_rate_den();
+    if (!differs) {
+        return;
+    }
+    ProfileParam wanted(current.get());
+    wanted.m_description.clear(); // profiles match on description first
+    wanted.m_path.clear();
+    wanted.m_width = wantW;
+    wanted.m_height = wantH;
+    wanted.m_frame_rate_num = wantNum;
+    wanted.m_frame_rate_den = wantDen;
+    wanted.m_fps = double(wantNum) / wantDen;
+    wanted.m_progressive = true;
+    wanted.m_sample_aspect_num = 1;
+    wanted.m_sample_aspect_den = 1;
+    const int g = std::gcd(wantW, wantH);
+    wanted.m_display_aspect_num = wantW / g;
+    wanted.m_display_aspect_den = wantH / g;
+    const QString match = ProfileRepository::get()->findMatchingProfile(&wanted);
+    if (match.isEmpty()) {
+        qWarning() << "Bang On Pro: no installed Kdenlive profile is" << wantW << "x" << wantH << "at" << wantNum << "/" << wantDen
+                   << "- the project keeps its format and frame ranges are converted";
+        return;
+    }
+    m_profileBeforeBatch = current->path();
+    switchProjectProfile(match);
+    // The switch reloads every bin clip; clips must be ready before the batch places them.
+    waitForBinClipsReady(30000);
+}
+
+void KdenliveTimelineBridge::waitForBinClipsReady(int timeoutMs) const
+{
+    const std::shared_ptr<ProjectItemModel> binModel = Core::self()->projectItemModel();
+    if (!binModel) {
+        return;
+    }
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        bool ready = true;
+        for (const QString &id : binModel->getAllClipIds()) {
+            const std::shared_ptr<ProjectClip> clip = binModel->getClipByBinID(id);
+            if (clip && (clip->isReloading || !clip->statusReady())) {
+                ready = false;
+                break;
+            }
+        }
+        if (ready) {
+            return;
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+        QThread::msleep(20);
+    }
+    qWarning() << "Bang On Pro: bin clips still reloading after the profile switch; continuing";
+}
+
+int KdenliveTimelineBridge::existingLogicalTrack(const std::shared_ptr<TimelineItemModel> &timeline, const QString &label) const
+{
+    // The existing track a logical label (V1, V2, A1, ...) names, at exactly that index (no clamping): V1 is the
+    // lowest video track, A1 the audio track nearest the video.
+    static const QRegularExpression kLogical(QStringLiteral("^([VA])(\\d+)$"), QRegularExpression::CaseInsensitiveOption);
+    const QRegularExpressionMatch m = kLogical.match(label.trimmed());
+    if (!timeline || !m.hasMatch()) {
+        return -1;
+    }
+    const bool wantAudio = m.captured(1).toUpper() == QStringLiteral("A");
+    const int index = m.captured(2).toInt() - 1;
+    QVector<QPair<int, int>> tracks;
+    for (int tid : timeline->getAllTracksIds()) {
+        if (timeline->isAudioTrack(tid) == wantAudio) {
+            tracks.append({timeline->getTrackPosition(tid), tid});
+        }
+    }
+    std::sort(tracks.begin(), tracks.end(), [wantAudio](const QPair<int, int> &a, const QPair<int, int> &b) { return wantAudio ? (a.first > b.first) : (a.first < b.first); });
+    return (index >= 0 && index < tracks.size()) ? tracks.at(index).second : -1;
+}
+
 bool KdenliveTimelineBridge::beginTransaction(const QString &label, QString *errorOut)
 {
     Q_UNUSED(label);
@@ -612,6 +738,8 @@ bool KdenliveTimelineBridge::commitTransaction(const QString &label, QString *er
     m_trackAliasesBackup.clear();
     m_clipAliasesBackup.clear();
     m_inTransaction = false;
+    m_adoptCurrentSequence = false;
+    m_profileBeforeBatch.clear(); // the batch is kept, and so is the format it switched to
     return true;
 }
 
@@ -628,6 +756,12 @@ bool KdenliveTimelineBridge::rollbackTransaction(QString *errorOut)
     if (m_txUndo) {
         ok = m_txUndo();
     }
+    if (!m_profileBeforeBatch.isEmpty() && Core::self() && Core::self()->currentDoc()) {
+        // the batch switched an empty project to its footage's format; a rolled-back batch leaves it as it was
+        switchProjectProfile(m_profileBeforeBatch);
+    }
+    m_profileBeforeBatch.clear();
+    m_adoptCurrentSequence = false;
 
     m_mediaAliases = m_mediaAliasesBackup;
     m_trackAliases = m_trackAliasesBackup;
@@ -718,7 +852,7 @@ TimelineOperationResult KdenliveTimelineBridge::executeOperation(const TimelineO
         return handleImportMedia(op);
     }
     if (op.type == QStringLiteral("create_sequence")) {
-        return handleCreateSequence(op);
+        return handleCreateSequence(op, sequenceId);
     }
     if (op.type == QStringLiteral("export_sequence")) {
         return handleExportSequence(op, sequenceId);
@@ -855,10 +989,20 @@ TimelineOperationResult KdenliveTimelineBridge::handleImportMedia(const Timeline
     return res;
 }
 
-TimelineOperationResult KdenliveTimelineBridge::handleCreateSequence(const TimelineOperation &op)
+TimelineOperationResult KdenliveTimelineBridge::handleCreateSequence(const TimelineOperation &op, const QString &sequenceId)
 {
     TimelineOperationResult res;
     res.opId = op.opId;
+
+    if (m_adoptCurrentSequence) {
+        // the current sequence is empty (prepareBatch): the cut goes into it, in the format prepareBatch set,
+        // instead of a second, empty sequence the editor would be shown
+        res.applied = true;
+        res.createdId = sequenceId;
+        res.message = QStringLiteral("Using the empty current sequence for the cut");
+        res.metadata.insert(QStringLiteral("adopted_current_sequence"), true);
+        return res;
+    }
 
     const std::shared_ptr<ProjectItemModel> binModel = Core::self()->projectItemModel();
     if (!binModel || !binModel->getRootFolder()) {
@@ -893,6 +1037,17 @@ TimelineOperationResult KdenliveTimelineBridge::handleCreateTrack(const std::sha
     const bool isAudio = (kind == QStringLiteral("audio"));
     const QString trackName = op.params.value(QStringLiteral("name")).toString(op.trackId);
     const int position = op.params.value(QStringLiteral("position")).toInt(-1);
+
+    if (m_adoptCurrentSequence && !op.trackId.trimmed().isEmpty()) {
+        const int existing = existingLogicalTrack(timeline, op.trackId);
+        if (existing >= 0 && timeline->isAudioTrack(existing) == isAudio && timeline->getTrackClipsCount(existing) == 0) {
+            m_trackAliases.insert(op.trackId.trimmed(), existing);
+            res.applied = true;
+            res.createdId = QString::number(existing);
+            res.message = QStringLiteral("Using the existing empty %1 track %2").arg(isAudio ? QStringLiteral("audio") : QStringLiteral("video"), op.trackId.trimmed());
+            return res;
+        }
+    }
 
     int createdTrackId = -1;
     if (!timeline->requestTrackInsertion(position, createdTrackId, trackName, isAudio, m_txUndo, m_txRedo)) {

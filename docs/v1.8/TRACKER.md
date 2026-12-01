@@ -240,11 +240,16 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
      applied (a partial rollback). Here the false came from a second marker on the same frame (addMarker edits
      in place; its undo then deleted a marker already gone). Every step is now undone regardless, and an edited
      marker is restored instead of deleted (`KdenliveTimelineBridge::composeUndoRedo`, `handleAddMarker`).
-     **Still open**: the project stays at Kdenlive's default HD 1080p 25 fps under 4K 59.94 footage (frame ranges
-     are converted). A draft that switches the profile when an agent's `create_sequence` meets an empty timeline
-     is in `docs/v1.8/patches/profile-switch-on-create-sequence.patch` (untested in the app: a mid-batch switch
-     cannot be rolled back and may trip the proposal's staleness fingerprint; switching before the batch is the
-     likely better design).
+     **Profile and target sequence** (after the in-app run on `b406d9fb7` showed the cut on four extra tracks of
+     "Sequence 1", an empty "AI Sequence" opened, and the project at HD 1080p 25 fps): a new backend hook,
+     `ITimelineBackend::prepareBatch`, runs once before a real batch (never a dry run, and only after the
+     freshness check). The live bridge uses it when the batch creates a sequence and the current one is empty:
+     the project switches to the installed profile with the requested size and exact rate (the same steps as
+     Kdenlive's "Switch to clip profile", through public calls), it waits for the reloaded bin clips, and the batch
+     fills the current sequence (`create_sequence` adopts it, `create_track` reuses its empty tracks). A rolled-back
+     batch switches the profile back; an undone batch keeps the footage's format on the then-empty project. With
+     an edit already on the timeline nothing changes. Engine test `testPrepareBatchRunsBeforeRealBatchesOnly`;
+     the bridge is verified in the app.
   4. Seen in passing: the show profile defaults to "Podcast multicam" for a single-camera talking head (defect 10).
 - **Words heard in silence** (macOS CI long-form journey, Whisper tiny): tiny wrote "about." over the pause after a
   cut-off question, a lettered word the punctuation rule could not catch, so a 1.3 s pause stayed. A word with no

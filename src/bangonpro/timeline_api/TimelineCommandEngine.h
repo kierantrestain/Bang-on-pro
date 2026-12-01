@@ -123,6 +123,14 @@ public:
     /** @brief Human-readable backend identifier (e.g. "in_memory", "kdenlive_core"). */
     virtual QString backendName() const = 0;
 
+    /**
+     * @brief Called once before a real (non dry-run) batch begins, after its freshness was checked.
+     *
+     * V1.8: lets a backend bring the project to the state the batch was built for (the live Kdenlive bridge
+     * switches an empty project to the footage's profile and adopts its empty sequence). Default: nothing.
+     */
+    virtual void prepareBatch(const TimelineCommandBatch &batch) { Q_UNUSED(batch); }
+
     /** @brief Begins an atomic transaction and prepares rollback state. */
     virtual bool beginTransaction(const QString &label, QString *errorOut = nullptr) = 0;
 

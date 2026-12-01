@@ -4163,6 +4163,9 @@ TimelineCommandResponse TimelineCommandEngine::executeBatchLocked(const Timeline
         beforeSnapshot = m_backend->captureStateSnapshot();
     }
 
+    if (!batch.dryRun) {
+        m_backend->prepareBatch(batch);
+    }
     QString txErr;
     if (!m_backend->beginTransaction(batch.transactionLabel, &txErr)) {
         response.status = CommandStatus::ExecutionFailed;

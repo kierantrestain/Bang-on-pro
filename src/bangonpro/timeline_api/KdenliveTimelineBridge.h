@@ -36,6 +36,7 @@ public:
     ~KdenliveTimelineBridge() override = default;
 
     QString backendName() const override;
+    void prepareBatch(const TimelineCommandBatch &batch) override;
     bool beginTransaction(const QString &label, QString *errorOut = nullptr) override;
     TimelineOperationResult executeOperation(const TimelineOperation &op, const QString &sequenceId) override;
     bool commitTransaction(const QString &label, QString *errorOut = nullptr) override;
@@ -65,7 +66,9 @@ private:
     QString resolveBinId(const QString &rawMediaRef) const;
 
     TimelineOperationResult handleImportMedia(const TimelineOperation &op);
-    TimelineOperationResult handleCreateSequence(const TimelineOperation &op);
+    TimelineOperationResult handleCreateSequence(const TimelineOperation &op, const QString &sequenceId);
+    int existingLogicalTrack(const std::shared_ptr<TimelineItemModel> &timeline, const QString &label) const;
+    void waitForBinClipsReady(int timeoutMs) const;
     TimelineOperationResult handleCreateTrack(const std::shared_ptr<TimelineItemModel> &timeline, const TimelineOperation &op);
     TimelineOperationResult handlePlaceClip(const std::shared_ptr<TimelineItemModel> &timeline, const TimelineOperation &op);
     TimelineOperationResult handleMoveClip(const std::shared_ptr<TimelineItemModel> &timeline, const TimelineOperation &op);
@@ -92,6 +95,11 @@ private:
 
     std::shared_ptr<TimelineItemModel> m_explicitTimeline;
     bool m_inTransaction = false;
+    // V1.8: set by prepareBatch for a batch that builds a cut on an empty timeline: create_sequence adopts the
+    // current (empty) sequence and create_track reuses its empty tracks; the profile it replaced is restored
+    // if the batch rolls back.
+    bool m_adoptCurrentSequence = false;
+    QString m_profileBeforeBatch;
     Fun m_txUndo;
     Fun m_txRedo;
 

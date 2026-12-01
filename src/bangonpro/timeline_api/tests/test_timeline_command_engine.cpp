@@ -52,6 +52,14 @@ TimelineOperation makeOp(const QString &opId, const QString &type)
     return op;
 }
 
+// Records which batches the engine prepared (V1.8 prepareBatch hook).
+class PreparingBackend : public InMemoryTimelineBackend
+{
+public:
+    void prepareBatch(const TimelineCommandBatch &batch) override { prepared.append(batch.requestId); }
+    QStringList prepared;
+};
+
 } // namespace
 
 class TestTimelineCommandEngine : public QObject
@@ -77,7 +85,33 @@ private Q_SLOTS:
     void testPartialApprovalDependencyValidation();
     void testIsolatedPreviewNeverMutatesLiveTimeline();
     void testMalformedPayloadAndControlCharFuzzing();
+    void testPrepareBatchRunsBeforeRealBatchesOnly();
 };
+
+void TestTimelineCommandEngine::testPrepareBatchRunsBeforeRealBatchesOnly()
+{
+    // V1.8: the live bridge switches an empty project to the footage's profile in prepareBatch; a dry run (a
+    // preview) must never do that, and a stale batch must be refused before anything is prepared.
+    auto backend = std::make_shared<PreparingBackend>();
+    TimelineCommandEngine engine(backend);
+
+    TimelineCommandBatch dry = makeBaseBatch(QStringLiteral("req-dry"), 0, false, true);
+    TimelineOperation t1 = makeOp(QStringLiteral("op-dry"), QStringLiteral("create_track"));
+    t1.trackId = QStringLiteral("V1");
+    dry.operations.append(t1);
+    QCOMPARE(engine.executeBatch(dry).status, CommandStatus::Ok);
+    QVERIFY(backend->prepared.isEmpty());
+
+    TimelineCommandBatch stale = makeBaseBatch(QStringLiteral("req-stale"), 7);
+    stale.operations.append(t1);
+    QCOMPARE(engine.executeBatch(stale).status, CommandStatus::RevisionConflict);
+    QVERIFY(backend->prepared.isEmpty());
+
+    TimelineCommandBatch real = makeBaseBatch(QStringLiteral("req-real"), 0);
+    real.operations.append(t1);
+    QCOMPARE(engine.executeBatch(real).status, CommandStatus::Ok);
+    QCOMPARE(backend->prepared, QStringList{QStringLiteral("req-real")});
+}
 
 void TestTimelineCommandEngine::testMultiOpBatchExecution()
 {
