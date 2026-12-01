@@ -533,6 +533,37 @@ def _clip_rows_from_bytes(data: bytes) -> list[tuple[str, int, int]]:
 
 
 @needs_media
+def test_a_rule_that_changes_nothing_hands_over_to_the_director_inside_the_selection(job: Any) -> None:
+    """T3: "make this part punchier" on a section with nothing left for the rules to tighten was reported done
+    with no change. A rule that changes nothing is undone and the Director takes the request; with a selection,
+    everything outside it is locked for the task, and the editor's own locks are restored afterwards."""
+    from bangonpro.ai_engine.department import ProductionJob
+    from bangonpro.ai_engine.mcp.__main__ import after_rules
+    from bangonpro.ai_engine.mcp.reasoning import ScriptedReasoner
+
+    j = ProductionJob(job.dir)
+    j.lock_range(1.0, 2.0)
+    locks_before = [list(r) for r in j.doc["locked_ranges"]]
+    first = j.revise("cut all the silences")
+    again = ProductionJob(job.dir).revise("cut all the silences")
+    assert again["changed"] is False, "a second identical revision has nothing left to change"
+    n_revs = len([r for r in ProductionJob(job.dir).doc["revisions"] if not r.get("undone")])
+    rows_before = _clip_rows(Path(ProductionJob(job.dir).doc["artifacts"]["kdenlive_project"]))
+    outside = {"understanding": "tighten", "agents": ["rough_cut"], "steps": [{"tool": "bop_remove_range", "args": {"agent": "rough_cut", "start": 2.5, "end": 3.0}}],
+               "expect": [{"check": "duration", "min": 1.0}]}
+    out = after_rules(str(job.dir), "make this part punchier", again, range_timeline=(10.0, 20.0), reasoner=ScriptedReasoner([outside, dict(outside)]))
+    assert out["path"] == "reasoning"
+    # the edit outside the selection was refused; nothing changed there or anywhere
+    assert any(u["code"] == "STEP_FAILED" for u in out["result"]["unresolved"]), out["result"]
+    after = ProductionJob(job.dir)
+    assert _clip_rows(Path(after.doc["artifacts"]["kdenlive_project"])) == rows_before
+    assert after.doc["locked_ranges"] == locks_before
+    # the no-op revision itself was undone; the first one is still in place
+    assert len([r for r in after.doc["revisions"] if not r.get("undone") and r.get("snapshot")]) == n_revs - 1
+    assert first["revision"] in [r["revision"] for r in after.doc["revisions"] if not r.get("undone")]
+
+
+@needs_media
 def test_offline_behaviour_and_rules_path_are_unchanged(job: Any) -> None:
     from bangonpro.ai_engine.department import ProductionJob
     from bangonpro.ai_engine.mcp.__main__ import instruct

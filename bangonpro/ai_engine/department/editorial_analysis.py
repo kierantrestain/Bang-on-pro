@@ -551,12 +551,17 @@ def select_social_clips(state: Any, *, moments: list[dict[str, Any]] | None = No
         moments = detect_moments(state)
     speakers = speakers if speakers is not None else identify_speakers(state)
     units = sentence_units(state.transcript_segments)
+    # V1.8 (T3 "make three vertical shorts" on a 75 s talk): 30 s windows that may not overlap left room for
+    # two. The target length leaves room for every clip asked for, within the platform's limits.
+    speech = [s for s in state.transcript_segments if not getattr(s, "deleted", False)]
+    span = (max(s.end_sec for s in speech) - min(s.start_sec for s in speech)) if speech else 0.0
     out: list[dict[str, Any]] = []
     for plat in platforms:
         lo, hi = PLATFORM_LIMITS.get(str(plat), (12.0, 60.0))
         lo = float(rules.get("social_clip_min_sec", lo))
         hi = float(min(hi, float(rules.get("social_clip_max_sec", hi))))
-        cands = _window_candidates(state, units, moments, min_len=lo, max_len=hi, target_len=min(hi, max(lo, 30.0)))
+        fit = 0.85 * span / max(1, count) if span > 0 else 30.0
+        cands = _window_candidates(state, units, moments, min_len=lo, max_len=hi, target_len=min(hi, max(lo, min(30.0, fit))))
         for c in _select(cands, count, state.story_sections or []):
             out.append(
                 {

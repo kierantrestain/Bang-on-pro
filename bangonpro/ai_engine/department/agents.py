@@ -1546,7 +1546,9 @@ def run_distribution(ctx: AgentContext) -> AgentOutcome:
         deliverables.append({"kind": "master", "path": master, "integrated_lufs": lufs, "first_pass_lufs": measured_first_pass, "loudness_corrected": corrected, "target_lufs": target, "loudness_ok": ok, "sha256": compute_file_sha256(master, use_cache=False)})
         if not ok:
             review.append(f"Master loudness {lufs} LUFS vs target {target} LUFS")
-    want_social = flags.get("social") or (full and rules.get("social_versions"))
+    # The profile's social default applies to full productions; an editor's explicit request ("make three vertical
+    # shorts" as a revision of any draft) always does (V1.8, T3: it was understood, then silently not made).
+    want_social = flags.get("social") or rules.get("social_requested") or (full and rules.get("social_versions"))
     want_hl = flags.get("highlights") or (full and rules.get("highlight_reel", False))
     highlights = st.metadata.get("highlights", [])
     if want_hl and not (master and Path(master).is_file()):

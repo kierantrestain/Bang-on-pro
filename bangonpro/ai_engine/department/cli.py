@@ -616,12 +616,12 @@ def _cmd_job_owned(a: argparse.Namespace, job: ProductionJob) -> int:
         job.rerun(a.agent, profile_overrides=json.loads(a.profile_overrides) if a.profile_overrides else None)
     elif a.cmd == "revise":
         rec = job.revise(a.instruction, range_sec=tuple(a.range) if a.range else None, range_timeline=tuple(a.range_timeline) if a.range_timeline else None)
-        if rec.get("status") == "not_understood":
-            # Rules first; then a validated learned skill (no reasoning call); then the shared provider router.
-            from bangonpro.ai_engine.mcp.__main__ import reasoning_fallback
+        # Rules first; a rule that changed nothing, or did not understand, hands over to a validated learned skill
+        # (no reasoning call), then the shared provider router.
+        from bangonpro.ai_engine.mcp.__main__ import after_rules
 
-            return _emit(reasoning_fallback(str(job.dir), a.instruction, rec))
-        return _emit(rec)
+        out = after_rules(str(job.dir), a.instruction, rec, range_timeline=tuple(a.range_timeline) if a.range_timeline else None)
+        return _emit(out["revision"] if out.get("path") == "rules" and "revision" in out and len(out) == 2 else out)
     elif a.cmd == "lock":
         return _emit({"locked_ranges": job.lock_range(a.start, a.end, timeline=a.timeline)})
     elif a.cmd == "undo-revision":

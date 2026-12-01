@@ -767,21 +767,34 @@ def switch_camera_ops(v: DraftView, start_sec: float, end_sec: float, camera_id:
     return ops
 
 
-def snap_out_of_words(v: DraftView, t_sec: float, spans: list[tuple[float, float, str]] | None = None, pad_sec: float = 0.06) -> float:
-    """A timeline time moved out of any word it falls inside, to the nearer edge of that word's sound.
+def snap_out_of_words(v: DraftView, t_sec: float, spans: list[tuple[float, float, str]] | None = None, pad_sec: float = 0.1) -> float:
+    """A timeline time moved clear of every word's sound, with the same padding the silence cuts keep.
 
     Agents give range edges from transcript timing, which is only accurate to about ±0.3 s; a cut there can
-    land inside a word. The edge moves to just before the word (if nearer its start) or just after it,
+    land inside a word, or just after it where the word's sound still tails off (V1.8, T3 on FX3: a move ended
+    9 ms after the engine's end of "close." and the cut was heard through the word). The edge moves into the
+    silence before or after the nearest word, ``pad_sec`` from the word (the middle of a gap too short to pad),
     staying inside the dialogue clip at that point.
     """
     spans = _word_spans(v) if spans is None else spans
     f = v.f(t_sec)
     clip = next((c for c in v.c.a1_clips if c.timeline_start <= f <= c.timeline_end_inclusive), None)
     m = v.audio_master_at(f) if clip is not None else None
-    w = _word_at(spans, m) if m is not None else None
-    if w is None:
+    if m is None:
         return t_sec
-    target = w[0] - pad_sec if (m - w[0]) <= (w[1] - m) else w[1] + pad_sec
+    i = next((k for k, w in enumerate(spans) if w[0] - pad_sec < m < w[1] + pad_sec), None)
+    if i is None:
+        return t_sec
+    w = spans[i]
+    prev_end = max((x[1] for x in spans[:i] if x[1] <= w[0] + 1e-6), default=float("-inf"))
+    next_start = min((x[0] for x in spans[i + 1:] if x[0] >= w[1] - 1e-6), default=float("inf"))
+
+    def in_gap(lo: float, hi: float, aim: float) -> float:
+        return min(max(aim, lo + pad_sec), hi - pad_sec) if hi - lo >= 2 * pad_sec else (lo + hi) / 2.0
+
+    before = in_gap(prev_end, w[0], w[0] - pad_sec)
+    after = in_gap(w[1], next_start, w[1] + pad_sec)
+    target = before if abs(m - before) <= abs(after - m) else after
     t2 = t_sec + (target - m)
     lo, hi = v.s(clip.timeline_start), v.s(clip.timeline_end_inclusive + 1)
     return min(max(t2, lo), hi)

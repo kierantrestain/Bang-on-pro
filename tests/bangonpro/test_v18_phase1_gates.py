@@ -612,3 +612,56 @@ def test_ai_panel_chooses_the_show_style_from_the_footage(tmp_path: Path) -> Non
     named, _ = pipeline.run_production_pipeline(instruction="cut all the silences", inputs=None, output_dir=str(tmp_path / "out2"), plan_only=True,
                                                 project_state=snap, profile_ref="podcast_multicam")
     assert named.profile.get("profile_id") == "podcast_multicam"
+
+
+def test_kept_shots_keep_their_frames_through_a_revision_at_59_94() -> None:
+    """V1.8 (T3 "make this part punchier" on FX3): shot times are stored to 0.1 ms; at 60000/1001 that lands just
+    under the frame they came from, and rounding the in-point down moved every kept shot one frame earlier on each
+    revision. A time within 1/100 of a frame of a boundary is that boundary."""
+    from fractions import Fraction
+
+    from bangonpro.ai_engine.agents.rough_cut_multicam import (
+        outward_in_frame,
+        outward_out_frame,
+    )
+
+    fps = float(Fraction(60000, 1001))
+    for frame in (1618, 3853, 5279, 1, 59):
+        stored = round(frame / fps, 4)
+        assert outward_in_frame(stored, fps) == frame and outward_out_frame(stored, fps) == frame
+    # a planned span still never loses a frame: an in-point inside a frame starts that frame, an out-point inside one ends after it
+    assert outward_in_frame(26.98, fps) == 1617 and outward_out_frame(26.98, fps) == 1618
+
+
+def test_a_range_edge_just_after_a_word_gets_the_cut_padding(tmp_path: Path) -> None:
+    """T3 on FX3 ("move the bit about Netflix to the start"): the move ended 9 ms after the engine's end of "close."
+    and was heard through the word. An edge within the padding of a word moves into the silence beside it."""
+    from bangonpro.ai_engine.department.draft_qc import snap_out_of_words
+
+    media = tmp_path / "words.mp4"
+    _make_media(media)
+    st = _state(tmp_path, media)
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="pad",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "pad", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    for tid, stream in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"p_{tid}", track_id=tid, in_frame=_f(11.4), out_frame=_f(16.6) - 1, timeline_start=0, params={"stream": stream})
+    v = DraftView(st, compile_command_batches([b.build()]))
+    # words with real silences between them (master clock): "echo" ends at 14.3, "foxtrot" starts at 14.8
+    spans = [(13.5, 14.0, "delta"), (14.0, 14.3, "echo"), (14.8, 15.0, "foxtrot"), (15.06, 15.4, "golf")]
+    def tl(m: float) -> float:
+        return m - 11.4  # the clip starts at source 11.4 s on timeline 0
+
+    def master(t: float) -> float:
+        return v.audio_master_at(v.f(t))
+
+    # 10 ms after "echo": moved into the silence, 0.1 s after the word (within a frame)
+    assert abs(master(snap_out_of_words(v, tl(14.31), spans)) - 14.4) <= 1.5 / v.c.fps
+    # just before "foxtrot": 0.1 s before it
+    assert abs(master(snap_out_of_words(v, tl(14.79), spans)) - 14.7) <= 1.5 / v.c.fps
+    # between "foxtrot" and "golf" the silence is too short to pad both: its middle
+    assert abs(master(snap_out_of_words(v, tl(15.02), spans)) - 15.03) <= 1.5 / v.c.fps
+    # a time already clear of every word is left where it is
+    assert snap_out_of_words(v, tl(14.55), spans) == tl(14.55)

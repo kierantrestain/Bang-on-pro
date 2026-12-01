@@ -735,6 +735,20 @@ class ProductionJob:
             self._save(force=True)
         return self.doc
 
+    def _verify_brief_ledger(self, st: ProjectAnalysisState) -> None:
+        """V1.8 (T2): each instruction of the brief is done only when the emitted timeline shows it."""
+        from bangonpro.ai_engine.department.coverage_ledger import apply_ledger, verify
+
+        try:
+            plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+            brief = str(plan.get("editor_brief") or plan.get("brief") or "")
+            if not brief.strip():
+                return
+            ledger = verify(brief, getattr(self, "_compiled", None), self.doc, st)
+            self.doc["brief_coverage"] = apply_ledger(self.doc.get("brief_coverage") or {}, ledger)
+        except Exception as exc:  # noqa: BLE001 - the ledger reports; it must never break a production
+            self._event("executive", "brief_ledger_failed", {"error": str(exc)[:300]})
+
     def _add_processing_time(self, elapsed: float) -> None:
         """Machine time of a run that stopped early (cancelled / blocked); _finalise adds a full run's."""
         self.doc["processing_elapsed_sec"] = round(float(elapsed) + float(self.doc.get("processing_elapsed_sec") or 0.0), 3)
@@ -1028,6 +1042,7 @@ class ProductionJob:
                 if item not in items:
                     items.append(item)
         _consolidate_review_items(self.doc)
+        self._verify_brief_ledger(st)
         self.doc["final_verification"] = ql.run_final_verifiers(st, self.doc)
         if "draft_qc" in self.doc:
             self.doc["final_verification"]["draft_qc"] = {k: v for k, v in self.doc["draft_qc"].items() if k != "defects"}
@@ -1140,6 +1155,7 @@ class ProductionJob:
             else:
                 compiled = compile_command_batches(batches)
             self.doc["draft_qc"] = _draft_qc_summary(st, compiled)
+            self._compiled = compiled  # the brief's ledger is verified on exactly this timeline
             arts["kdenlive_project"] = str(emit_kdenlive_xml(compiled, project))
             arts["otio_timeline"] = str(emit_otio_timeline(compiled, self.draft_dir / f"{st.sequence_id}_draft.otio"))
             arts["unresolved_effects"] = str(len(compiled.unresolved_effects))
@@ -1297,6 +1313,7 @@ class ProductionJob:
         )
 
         st_now = self._latest_state()
+        sig_before = self.project_signature()
         if range_timeline is not None:
             sel = timeline_to_master(st_now, float(range_timeline[0]), float(range_timeline[1]))
             if sel is None:
@@ -1348,12 +1365,47 @@ class ProductionJob:
             self.doc.setdefault("revised_ranges", []).append([rng[0], rng[1]])
         st = self.state or self._latest_state()
         rec.update({"status": doc["status"], "processing_sec": round(time.perf_counter() - t0, 3), "snapshot": str(snap),
-                    "rerun_from": plan["start_agent"], "kept_from_previous": st.metadata.get("revision_scope_applied")})
+                    "rerun_from": plan["start_agent"], "kept_from_previous": st.metadata.get("revision_scope_applied"),
+                    # V1.8: a rule that changes nothing is not a success (T3 "make it tighter" on a tight cut)
+                    "changed": sig_before is None or self.project_signature() != sig_before})
         self.doc["revisions"].append(rec)
         self.doc["last_revision"] = {k: rec[k] for k in ("revision", "instruction", "status", "message") if k in rec}
         self._event("executive", "revision_completed", {"revision": rec["revision"], "status": doc["status"]})
         self._save(force=True)
         return rec
+
+    def project_signature(self) -> str | None:
+        """What the emitted draft contains (clips, effects, titles, captions), independent of file timestamps."""
+        path = Path(str((self.doc.get("artifacts") or {}).get("kdenlive_project") or ""))
+        if not path.is_file():
+            return None
+        import defusedxml.ElementTree as DET
+
+        root = DET.parse(str(path)).getroot()
+        rows: list[Any] = []
+        for pl in root.iter("playlist"):
+            for item in pl:
+                if item.tag in ("entry", "blank"):
+                    rows.append([pl.get("id"), item.tag, item.get("producer"), item.get("in"), item.get("out"), item.get("length"),
+                                 [[p.get("name"), p.text] for f in item.iter("filter") for p in f.findall("property")]])
+        for prod in root.iter("producer"):
+            props = {p.get("name"): p.text for p in prod.findall("property")}
+            if props.get("mlt_service") == "kdenlivetitle":
+                rows.append(["title", prod.get("id"), props.get("xmldata")])
+        for name in ("captions.srt",):
+            f = path.with_name(name)
+            if f.is_file():
+                rows.append([name, f.read_text(encoding="utf-8", errors="replace")])
+        # Deliverables made beside the draft (vertical clips, highlight reels) are changes too
+        man = Path(str((self.doc.get("artifacts") or {}).get("delivery_manifest_json") or ""))
+        if man.is_file():
+            try:
+                dels = json.loads(man.read_text(encoding="utf-8")).get("deliverables", [])
+            except (OSError, ValueError):
+                dels = []
+            rows.append([[d.get("kind"), d.get("index"), d.get("duration_sec"), d.get("window_master_sec"), d.get("status")] for d in dels
+                         if d.get("kind") not in ("kdenlive_project", "otio_timeline")])
+        return hashlib.sha1(json.dumps(rows, default=str).encode()).hexdigest()
 
     def lock_range(self, start: float, end: float, *, timeline: bool = False) -> list[list[float]]:
         """Lock a master-clock (or draft-timeline) range: later revisions keep it exactly as it is."""

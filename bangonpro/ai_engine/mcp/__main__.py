@@ -110,13 +110,41 @@ def instruct(job: str, instruction: str, *, allow: list[str] | None = None, rang
     from bangonpro.ai_engine.department import ProductionJob
 
     rec = ProductionJob(job).revise(instruction, range_timeline=range_timeline)
-    if rec.get("status") not in ("not_understood",):
+    return after_rules(job, instruction, rec, allow=allow, range_timeline=range_timeline, reasoner=reasoner)
+
+
+def after_rules(job: str, instruction: str, rec: dict[str, Any], *, allow: list[str] | None = None, range_timeline: tuple[float, float] | None = None,
+                reasoner: Any = None) -> dict[str, Any]:
+    """What the built-in rules did decides the next step: done, or the Director takes the request.
+
+    V1.8 (T3): a rule that understood the words but changed nothing ("make it tighter" on a cut with no pauses
+    left, "make this part punchier" on a tight section) is undone and handed to the Director instead of being
+    reported as done.
+    """
+    from bangonpro.ai_engine.department import ProductionJob
+
+    if rec.get("status") not in ("not_understood", "needs_selection") and rec.get("changed") is not False:
         return {"path": "rules", "revision": rec}
-    return reasoning_fallback(job, instruction, rec, allow=allow, reasoner=reasoner)
+    if rec.get("changed") is False:
+        j = ProductionJob(job)
+        open_revs = [r for r in j.doc.get("revisions", []) if (r.get("snapshot") or r.get("kind") == "agents") and not r.get("undone")]
+        if open_revs and open_revs[-1].get("revision") == rec.get("revision"):
+            j.undo_revision()  # only the no-op itself, never an earlier revision
+        rec = {**rec, "status": "no_change", "message": "The built-in rules found nothing to change; the Director takes the request."}
+    return reasoning_fallback(job, instruction, rec, allow=allow, reasoner=reasoner, range_timeline=range_timeline)
 
 
-def reasoning_fallback(job: str, instruction: str, rec: dict[str, Any], *, allow: list[str] | None = None, reasoner: Any = None) -> dict[str, Any]:
-    """The rule interpreter did not understand: the Executive asks the authorised reasoning client."""
+def reasoning_fallback(job: str, instruction: str, rec: dict[str, Any], *, allow: list[str] | None = None, reasoner: Any = None,
+                       range_timeline: tuple[float, float] | None = None) -> dict[str, Any]:
+    """The rule interpreter did not understand: the Executive asks the authorised reasoning client.
+
+    With a timeline selection the Director works inside it only: everything outside is locked for the task
+    (the tools refuse edits there with LOCKED_REGION), then the editor's own locks are restored exactly.
+    """
+    if range_timeline is not None:
+        return _within_selection(job, range_timeline, lambda: reasoning_fallback(job, f"{instruction} (the editor selected {range_timeline[0]:.2f}-{range_timeline[1]:.2f} s "
+                                                                                  "on the timeline: change only that section)", {**rec, "selection_limited": False},
+                                                                                  allow=allow, reasoner=reasoner))
     from bangonpro.ai_engine.department import ProductionJob
     from bangonpro.ai_engine.mcp.execution import run_cycle
     from bangonpro.ai_engine.mcp.reasoning import CliReasoner, ReasonerError
@@ -170,6 +198,26 @@ def reasoning_fallback(job: str, instruction: str, rec: dict[str, Any], *, allow
     if path == "skill":
         return {"path": "skill", **out}
     return {"path": "reasoning", "reasoner": out.get("reasoner"), **out}
+
+
+def _within_selection(job: str, rng: tuple[float, float], fn: Any) -> dict[str, Any]:
+    from bangonpro.ai_engine.department import ProductionJob
+
+    j = ProductionJob(job)
+    before = [list(r) for r in j.doc.get("locked_ranges", [])]
+    shots = j._latest_state().rough_cut_shots
+    end = float(shots[-1].timeline_out_sec) if shots else 0.0
+    a, b = float(min(rng)), float(max(rng))
+    try:
+        if a > 0.05:
+            j.lock_range(0.0, a, timeline=True)
+        if end - b > 0.05:
+            j.lock_range(b, end - 1e-3, timeline=True)
+        return fn()
+    finally:
+        j = ProductionJob(job)
+        j.doc["locked_ranges"] = before
+        j._save(force=True)
 
 
 def main(argv: list[str] | None = None) -> int:

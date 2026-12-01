@@ -176,7 +176,7 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
     m = re.search(r"\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:strong\s+|standalone\s+|good\s+|short\s+|best\s+)*(vertical|social|short[- ]form|shorts|reels?|tiktok)", low)
     if m or re.search(r"\b(vertical|9:16|shorts|reels|tiktok) (clips?|versions?)\b", low):
         n = (int(m.group(1)) if m and m.group(1).isdigit() else _NUM.get(m.group(1), 3)) if m else 3
-        overlay.setdefault("distribution_rules", {}).update({"social_versions": True, "social_clip_count": max(1, min(10, n)), "highlight_count": max(1, min(10, n))})
+        overlay.setdefault("distribution_rules", {}).update({"social_versions": True, "social_requested": True, "social_clip_count": max(1, min(10, n)), "highlight_count": max(1, min(10, n))})
         agents.add("editorial_intelligence")
         actions.append(f"{n} standalone vertical clip(s)")
     rng = selected_range or (_range_from_text(low, duration_sec) if agents & {"rough_cut", "multicam_director"} else None)

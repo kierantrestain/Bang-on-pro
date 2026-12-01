@@ -86,6 +86,22 @@ def detect_visual_scene_cuts(
         return [], "none"
 
 
+# A time within 1/100 of a frame of a frame boundary is that boundary. Shot times are stored rounded to 0.1 ms,
+# which at 60000/1001 lands up to 0.003 frames short of the frame they came from: rounding "outward" without
+# this tolerance moved every kept shot one frame earlier on each revision (V1.8, T3 "make this part punchier").
+FRAME_SNAP = 0.01
+
+
+def outward_in_frame(sec: float, fps: float) -> int:
+    """The frame an in-point falls in (rounded down, never losing a frame of the span)."""
+    return math.floor(sec * fps + FRAME_SNAP)
+
+
+def outward_out_frame(sec: float, fps: float) -> int:
+    """The frame boundary an out-point reaches (rounded up, never losing a frame of the span)."""
+    return math.ceil(sec * fps - FRAME_SNAP)
+
+
 def _compute_kept_master_intervals(
     state: ProjectAnalysisState,
     common_duration: float,
@@ -836,8 +852,8 @@ def run_rough_cut_multicam_agent(
         if prev_raw_out is not None and raw_in < prev_raw_out + 1e-6:
             m_in_frame = prev_out_frame
         else:
-            m_in_frame = max(0, math.floor(raw_in * fps + 1e-6))
-        m_out_frame = math.ceil(raw_out * fps - 1e-6)
+            m_in_frame = max(0, outward_in_frame(raw_in, fps))
+        m_out_frame = outward_out_frame(raw_out, fps)
         if prev_raw_out is not None and m_out_frame <= m_in_frame:
             continue
         m_out_frame = max(m_in_frame + 1, m_out_frame)
