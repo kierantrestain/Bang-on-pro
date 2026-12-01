@@ -936,6 +936,97 @@ def place_asset_ops(v: DraftView, media_ref: str, file_path: str | None, start_s
     return ops
 
 
+def punch_in_rect(width: int, height: int, scale: float, *, head_bias: float = 0.3) -> str:
+    """A native Transform (qtblend) rectangle that scales the picture by ``scale`` around the upper middle.
+
+    A talking head sits above the frame's centre: the extra height is taken mostly from the bottom (``head_bias``
+    of it from the top), so a punch-in keeps the face composed. Keyframe 0, so the effect reads as a framing change.
+    """
+    w, h = round(width * scale), round(height * scale)
+    x = -round((w - width) / 2)
+    y = -round((h - height) * head_bias)
+    return f"0={x} {y} {w} {h} 1"
+
+
+def punch_in_ops(v: DraftView, start_sec: float, end_sec: float, *, scale: float = 1.1) -> list[dict[str, Any]]:
+    """Punch in on the picture over [start, end): the V1 clips there are split at the edges and scaled (sound untouched).
+
+    V1.8 (T2 "use occasional subtle punch-ins to emphasise important statements and help cover cuts").
+    """
+    if not 1.02 <= scale <= 1.5:
+        raise ValueError("A punch-in scales the picture by 1.02-1.5")
+    f0, f1 = v.f(start_sec), v.f(end_sec)
+    if f1 - f0 < max(2, round(0.5 * v.fps)):
+        raise ValueError("A punch-in needs at least half a second")
+    rect = punch_in_rect(int(v.c.width), int(v.c.height), scale)
+    ops: list[dict[str, Any]] = []
+    for c in sorted(v.c.v1_clips, key=lambda c: c.timeline_start):
+        a, b = c.timeline_start, c.timeline_end_inclusive + 1
+        lo, hi = max(a, f0), min(b, f1)
+        if hi <= lo:
+            continue
+        mid = c.clip_id
+        if lo > a:
+            mid = _uid(v, f"{c.clip_id}_p{lo}")
+            ops.append({"type": "split_clip", "clip_id": c.clip_id, "params": {"split_frame": lo, "new_clip_id": mid}})
+        if hi < b:
+            ops.append({"type": "split_clip", "clip_id": mid, "params": {"split_frame": hi, "new_clip_id": _uid(v, f"{c.clip_id}_q{hi}")}})
+        ops.append({"type": "add_effect", "clip_id": mid, "track_id": "V1",
+                    "params": {"mlt_service": "qtblend", "kdenlive_id": "qtblend", "properties": {"rect": rect, "compositing": 0, "distort": 0}, "punch_in": scale}})
+    return ops
+
+
+GRAPHIC_KINDS = ("title_card", "topic_card", "callout", "stat_card", "comparison", "chart", "lower_third")
+
+
+def graphic_ops(v: DraftView, kind: str, title: str, *, start_sec: float, duration_sec: float, subtitle: str = "", position: str | None = None,
+                data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """An animated graphic on V2, the same native title clip and Transform (qtblend) keyframes the Graphics agent makes.
+
+    V1.8 (T2): the Director could only add a plain lower third, so a brief's opening title, section headings and
+    callouts had no tool. ``kind`` is a Graphics template: title_card, topic_card (a section heading), callout,
+    stat_card, comparison, chart or lower_third.
+    """
+    from bangonpro.ai_engine.agents import audio_graphics_qc as agq
+    from bangonpro.ai_engine.department import editorial_graphics as eg
+    from bangonpro.ai_engine.department import motion_graphics as mg
+
+    if kind not in GRAPHIC_KINDS:
+        raise ValueError(f"Unknown graphic kind '{kind}'; use one of {', '.join(GRAPHIC_KINDS)}")
+    st = v.st
+    rules = st.profile.get("graphics_rules", {}) or {}
+    templates = st.profile.get("graphics_templates", {}) or {}
+    accent = str(rules.get("brand_accent_hex", templates.get("accent_hex", "#FF5A1F")))
+    font = str(templates.get("font_family", "DejaVu Sans"))
+    w, h = int(v.c.width), int(v.c.height)
+    n = max(4, v.f(duration_sec))
+    f0 = v.f(start_sec)
+    if kind == "topic_card":
+        tname, spec, _ = eg.get_template("topic_card", "topic_card")
+        pos = position or str(spec["position"])
+        xml = agq.generate_kdenlive_lower_third_xml(title=title, subtitle=subtitle, width=w, height=h, accent_hex=accent, duration_frames=n, position=pos, font_family=font,
+                                                    box_w_frac=float(spec["box_w"]), box_h_frac=float(spec["box_h"]), title_px_frac=float(spec["title_px"]), sub_px_frac=float(spec["sub_px"]))
+        anim, display = "slide_down", f"Topic: {title}"
+    else:
+        tmpl = mg.MOTION_TEMPLATES[kind]
+        tname = kind
+        caption_align = str((st.profile.get("caption_style") or {}).get("alignment", "bottom_center"))
+        pos = mg.choose_non_colliding_position(kind, position or str(tmpl["position"]), w, h, captions_active=bool(v.c.captions), caption_alignment=caption_align)
+        xml, _bbox, _val = mg.render_motion_graphic_xml(kind=kind, data={"title": title, "subtitle": subtitle, **(data or {})}, width=w, height=h, duration_frames=n,
+                                                      accent_hex=accent, font_family=font, position=pos)
+        anim = str(tmpl.get("animation") or "slide_left")
+        display = f"{'Title' if kind == 'title_card' else kind.replace('_', ' ').title()}: {title}"
+    cid = _uid(v, f"gfx_{kind}_{f0}")
+    rect = mg.build_qtblend_animation_rect(animation=anim, width=w, height=h, duration_frames=n, fps=v.fps)
+    return [
+        {"type": "place_clip", "clip_id": cid, "track_id": "V2", "frame_range": {"in_frame": 0, "out_frame": n - 1, "timeline_start": f0},
+         "params": {"clip_kind": "kdenlivetitle", "graphic_kind": kind, "display_name": display, "title": title, "subtitle": subtitle, "template": tname,
+                    "position": pos, "accent_hex": accent, "kdenlive_title_xml": xml}},
+        {"type": "add_effect", "clip_id": cid, "track_id": "V2",
+         "params": {"mlt_service": "qtblend", "kdenlive_id": "qtblend", "properties": {"rect": rect, "compositing": 0, "distort": 0}}},
+    ]
+
+
 def fix_ops(v: DraftView, defect: dict[str, Any]) -> list[dict[str, Any]]:
     """Native operations that repair a defect with a deterministic fix (empty if none applies)."""
     fx = defect.get("fix") or {}

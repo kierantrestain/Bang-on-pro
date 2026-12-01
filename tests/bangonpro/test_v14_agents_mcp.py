@@ -564,6 +564,38 @@ def test_a_rule_that_changes_nothing_hands_over_to_the_director_inside_the_selec
 
 
 @needs_media
+def test_the_director_carries_out_the_creative_parts_of_a_brief(footage: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """T2 on FX3: the brief asked for an animated opening title, section headings and callouts; the agents made none
+    and the coverage said "handled". Each instruction is now verified on the timeline, and after an autonomous
+    production the Director carries out the creative ones (here: the opening title) with the Graphics templates."""
+    from bangonpro.ai_engine.department import JobOptions, ProductionJob
+    from bangonpro.ai_engine.mcp.reasoning import ScriptedReasoner
+
+    monkeypatch.setenv("BANGONPRO_CACHE_DIR", str(footage["base"] / "cache"))
+    monkeypatch.setenv("BANGONPRO_PREFS_DIR", str(tmp_path / "prefs"))
+    monkeypatch.setenv("BANGONPRO_CONFIG_DIR", str(tmp_path / "config"))
+    brief = "Edit this podcast into a YouTube episode.\nAdd a short animated opening title based on the topic."
+    j = ProductionJob.create(job_root=tmp_path / "jobs", brief=brief, inputs=[f"cam_{r}={p}" for r, p in footage["cams"].items()],
+                             profile_ref="podcast_multicam", mode="full_production_draft", options=JobOptions(), job_id="t2")
+    j.run()
+    row = next(r for r in j.doc["brief_coverage"]["ledger"] if "opening title" in r["text"])
+    # no subscription in tests: nothing was sent, and the ledger says the title is not done, with the reason
+    assert row["status"] == "not_done" and "title" in row["reason"].lower(), row
+    assert "unavailable" in str(j.doc["director_pass"].get("reasoning", "")) or j.doc["director_pass"]["status"] != "verified"
+    assert "Add a short animated opening title based on the topic." not in j.doc["brief_coverage"]["handled"]
+    plan = {"understanding": "open with an animated title on the topic", "agents": ["graphics"],
+            "steps": [{"tool": "bop_add_graphic", "args": {"agent": "graphics", "kind": "title_card", "text": "The Bang On Podcast", "start": 0.0, "duration": 3.0}}],
+            "expect": [{"check": "title_at", "time": 1.0, "text": "The Bang On Podcast"}]}
+    doc = ProductionJob(j.dir)._director_pass(reasoner=ScriptedReasoner([plan]))
+    row = next(r for r in doc["brief_coverage"]["ledger"] if "opening title" in r["text"])
+    assert row["status"] == "done" and "The Bang On Podcast" in row["evidence"] and "0:00.0" in row["evidence"], row
+    assert doc["director_pass"]["edits"] >= 1
+    # the title is a native animated title clip: a qtblend Transform with keyframes
+    proj = Path(doc["artifacts"]["kdenlive_project"]).read_text(encoding="utf-8")
+    assert "The Bang On Podcast" in proj and "qtblend" in proj
+
+
+@needs_media
 def test_offline_behaviour_and_rules_path_are_unchanged(job: Any) -> None:
     from bangonpro.ai_engine.department import ProductionJob
     from bangonpro.ai_engine.mcp.__main__ import instruct

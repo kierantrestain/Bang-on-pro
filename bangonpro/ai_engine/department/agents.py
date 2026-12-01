@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import itertools
 import re
 import shutil
 import subprocess
@@ -164,7 +165,7 @@ def _video_assets(state: ProjectAnalysisState) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 _BRIEF_PATTERNS: dict[str, str] = {
     "colour": r"\b(colou?rs?|grade|grading|match (the )?cameras|white balance|exposure|luts?)\b",
-    "vfx": r"\b(mask|rotoscop\w*|blur (the )?background|background (blur|replace\w*|removal)|remove (the )?background|green ?screen|track(ing)? (the )?(face|subject|person))\b",
+    "vfx": r"\b(mask|rotoscop\w*|blur (the )?background|background (blur|replace\w*|removal)|remove (the )?background|green ?screen|track(ing)? (the )?(face|subject|person)|punch[- ]?ins?|cover (the )?(jump )?cuts|vary (the )?framing)\b",
     "social": r"\b(social|vertical|9:16|shorts|reels?|tiktok|instagram)\b",
     "highlights": r"\b(highlights?|best (bits|moments)|clips?|teaser|promo)\b",
     "graphics": r"\b(graphics?|lower thirds?|brand\w*|title card|intro|outro|logo|scoreboard|stat(?:istic)?s?|compar(?:e|ison)|charts?|callouts?|subscribe|follow cta|bumper|motion graphics?|animated captions?|kinetic captions?)\b",
@@ -905,6 +906,7 @@ def run_audio_engineer(ctx: AgentContext) -> AgentOutcome:
     st = ctx.state
     plan = engineer_audio(ctx) if st.intent.restore_audio else {}
     agq.prepare_audio_restoration(st)
+    trim = agq.trim_to_measured_loudness(st)
     b = agq.new_agent_builder(st, agent_id="audio_engineer", agent_role="audio_engineer", transaction_label="Audio Engineer: dialogue cleanup, mic balance & loudness")
     n = agq.emit_audio_ops(st, b)
     for cam, dc in (plan.get("declip") or {}).items():
@@ -929,6 +931,8 @@ def run_audio_engineer(ctx: AgentContext) -> AgentOutcome:
         batches=[b.build()] if n else [],
         confidence=0.95,
         summary=f"{len(st.audio_filters)} filters, {len([t for t in trims.values() if abs(t) >= 1.0])} mic trims, target {agq._loudness_target(st)} LUFS"
+        + (f" (measured {trim['measured_lufs']:.1f}, trimmed {trim['trim_db']:+.1f} dB" + (f" to {trim['after_lufs']:.1f})" if trim.get("after_lufs") is not None else ")")
+           if trim and trim.get("measured_lufs") is not None else "")
         + (f"; mic spread {m.get('level_spread_before_db', 0):.1f} -> {m.get('level_spread_after_db', 0):.1f} dB" if m else ""),
         rationale="Measured per-mic levels, tone, clipping, bleed and noise; high-pass, denoise, natural compression, mic matching and EBU R128 loudness",
         neural_inference=bool(st.rnnoise_model_path),
@@ -958,6 +962,8 @@ def run_captions(ctx: AgentContext) -> AgentOutcome:
     agq.prepare_captions(st)
     b = agq.new_agent_builder(st, agent_id="captions", agent_role="captions", transaction_label="Captions Agent: subtitles")
     n = agq.emit_caption_ops(st, b)
+    uncertain = _flag_uncertain_words(st, b)
+    n += len(uncertain)
     style = get_effective_profile_settings(st.profile)["caption_style"]
     max_cps = float(style.get("max_chars_per_sec", 20.0))
     fast = [c.index for c in st.captions if len(c.text) / max(0.1, c.end_sec - c.start_sec) > max_cps]
@@ -968,8 +974,43 @@ def run_captions(ctx: AgentContext) -> AgentOutcome:
         outputs={k: st.artifacts[k] for k in ("captions_srt", "captions_ass") if k in st.artifacts},
         neural_inference=neural,
         fallback_reason=None if neural else st.asr_backend_report.fallback_reason,
-        review_items=([f"{len(fast)} cues exceed {max_cps:g} chars/sec"] if fast else []) + ([] if neural else ["Captions are VAD placeholders"]),
+        review_items=([f"{len(fast)} cues exceed {max_cps:g} chars/sec"] if fast else []) + ([] if neural else ["Captions are VAD placeholders"])
+        + ([f"{len(uncertain)} uncertain word(s) marked 'Check word' on the timeline: " + ", ".join(f"'{w}'" for w in uncertain[:8])] if uncertain else []),
     )
+
+
+UNCERTAIN_WORD_CONFIDENCE = 0.5
+
+
+def _flag_uncertain_words(st: Any, b: Any) -> list[str]:
+    """V1.8 (T2 "Flag uncertain words for review"): a marker on every word in the edit the recogniser was unsure of.
+
+    Whisper's own word probability below 0.5 (on FX3: 5 of 180 words, among them "Proper" in "Proper TV is
+    different", which another pass heard as "property"). The marker sits where the word plays in the cut.
+    """
+    from bangonpro.ai_engine.marker_timebase import map_master_to_edited_sec
+
+    if not st.kept_master_intervals:
+        return []
+    out: list[str] = []
+    for seg in st.transcript_segments:
+        if getattr(seg, "deleted", False) or not getattr(seg, "is_neural_inference", False):
+            continue
+        for w in seg.words or []:
+            conf = w.get("confidence", w.get("probability"))
+            if conf is None or float(conf) >= UNCERTAIN_WORD_CONFIDENCE:
+                continue
+            t = map_master_to_edited_sec(float(w["start_sec"]), st.kept_master_intervals)
+            if t is None:
+                continue
+            text = str(w.get("word", "")).strip()
+            marker = st.add_review_marker(timeline_sec=t, label=f"Check word: '{text}' ({float(conf):.0%} sure)", category="review", confidence=float(conf),
+                                          rationale=f"The speech recogniser was {float(conf):.0%} sure of '{text}'; check the word and its caption")
+            b.add_operation("add_marker", track_id="V1", in_frame=marker.timeline_frame, out_frame=marker.timeline_frame, timeline_start=marker.timeline_frame,
+                            params={"marker_id": marker.marker_id, "category": "review", "label": marker.label, "uncertain_word": text, "confidence": round(float(conf), 3)},
+                            confidence=float(conf), rationale=marker.rationale)
+            out.append(text)
+    return out
 
 
 def run_graphics(ctx: AgentContext) -> AgentOutcome:
@@ -1304,7 +1345,41 @@ def _vfx_tasks(st: ProjectAnalysisState, brief: str) -> list[dict[str, Any]]:
         tasks.append({"effect": "blur_background", "camera_roles": ["host", "guest", "presenter", "anchor"]})
     elif re.search(r"(replace|remove) (the )?background|background (replace\w*|removal)|green ?screen", low):
         tasks.append({"effect": "replace_background", "camera_roles": ["host", "guest", "presenter", "anchor"]})
+    if re.search(r"punch[- ]?ins?|cover (the )?(jump )?cuts|vary (the )?framing", low):
+        tasks.append({"effect": "punch_in_jump_cuts"})
     return tasks
+
+
+PUNCH_IN_SCALE = 1.1
+
+
+def _punch_in_jump_cuts(st: ProjectAnalysisState, b: Any) -> list[str]:
+    """V1.8 (T2 "punch-ins ... help cover cuts"): every other jump cut changes framing.
+
+    A jump cut is a cut between two shots of the same camera with time removed between them. On alternating jump
+    cuts the following shot is scaled by 1.1 (framed for a talking head), so consecutive same-camera shots never
+    match framing across those cuts. Shots under a second are left alone.
+    """
+    from bangonpro.ai_engine.department.draft_qc import punch_in_rect
+
+    spec = st.profile.get("video_spec") or {}
+    width, height = int(spec.get("width", 1920)), int(spec.get("height", 1080))
+    rect = punch_in_rect(width, height, PUNCH_IN_SCALE)
+    out: list[str] = []
+    jump = 0
+    shots = st.rough_cut_shots
+    for prev, shot in itertools.pairwise(shots):
+        if shot.camera_id != prev.camera_id or shot.master_sync_in_sec - prev.master_sync_out_sec < 1.0 / max(1.0, st.fps):
+            continue
+        jump += 1
+        if jump % 2 == 0 or shot.timeline_out_sec - shot.timeline_in_sec < 1.0:
+            continue
+        b.add_operation("add_effect", clip_id=f"{shot.shot_id}_v", track_id="V1",
+                        params={"effect_id": "qtblend", "mlt_service": "qtblend", "kdenlive_id": "qtblend", "parameters": {"rect": rect, "compositing": 0, "distort": 0},
+                                "properties": {"rect": rect, "compositing": 0, "distort": 0}, "agent_id": "vfx", "punch_in": PUNCH_IN_SCALE},
+                        confidence=0.85, rationale=f"Punch in {PUNCH_IN_SCALE:g}x across the jump cut at {shot.timeline_in_sec:.2f}s")
+        out.append(f"{shot.timeline_in_sec:.2f}s")
+    return out
 
 
 def run_vfx(ctx: AgentContext) -> AgentOutcome:
@@ -1316,11 +1391,20 @@ def run_vfx(ctx: AgentContext) -> AgentOutcome:
     tasks = _vfx_tasks(st, st.instruction)
     if not tasks:
         return AgentOutcome(summary="No VFX tasks requested", skipped_reason="no_tasks")
+    if all(t.get("effect") == "punch_in_jump_cuts" for t in tasks):
+        pb = agq.new_agent_builder(st, agent_id="vfx", agent_role="vfx", transaction_label="VFX Agent: punch-ins across jump cuts")
+        at = _punch_in_jump_cuts(st, pb)
+        return AgentOutcome(batches=[pb.build()] if at else [], confidence=0.85,
+                            summary=f"{len(at)} punch-in(s) across jump cuts" + (f" at {', '.join(at[:6])}" if at else " (no jump cuts in the edit)"),
+                            review_items=[] if at else ["Punch-ins requested, but the edit has no jump cuts to cover"])
+    punch = [t for t in tasks if t.get("effect") == "punch_in_jump_cuts"]
+    tasks = [t for t in tasks if t.get("effect") != "punch_in_jump_cuts"]
     roles = st.profile.get("camera_roles", {}) or {}
     video = _video_assets(st)
     vfx_dir = Path(st.output_dir) / "vfx"
     vfx_dir.mkdir(parents=True, exist_ok=True)
     b = agq.new_agent_builder(st, agent_id="vfx", agent_role="vfx", transaction_label="VFX Agent: segmentation masks & selective effects")
+    punched = _punch_in_jump_cuts(st, b) if punch else []
     seg_meta: dict[str, Any] = {}
     neural_any = False
     fallback_reasons: list[str] = []
@@ -1381,7 +1465,7 @@ def run_vfx(ctx: AgentContext) -> AgentOutcome:
     return AgentOutcome(
         batches=[b.build()] if b.operation_count else [],
         confidence=_batch_confidence([b.build()]) if b.operation_count else 0.0,
-        summary=f"{b.operation_count} masked effect operations on {len(seg_meta)} camera(s)",
+        summary=f"{b.operation_count - len(punched)} masked effect operations on {len(seg_meta)} camera(s)" + (f"; {len(punched)} punch-in(s) across jump cuts" if punched else ""),
         rationale="Subject segmented on a representative frame; background effect applied through native Kdenlive masks",
         outputs={"vfx_report_json": str(vfx_dir / "vfx_report.json")},
         neural_inference=neural_any,

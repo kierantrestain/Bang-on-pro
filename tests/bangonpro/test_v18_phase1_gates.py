@@ -665,3 +665,119 @@ def test_a_range_edge_just_after_a_word_gets_the_cut_padding(tmp_path: Path) -> 
     assert abs(master(snap_out_of_words(v, tl(15.02), spans)) - 15.03) <= 1.5 / v.c.fps
     # a time already clear of every word is left where it is
     assert snap_out_of_words(v, tl(14.55), spans) == tl(14.55)
+
+
+@pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is required to measure loudness")
+def test_dialogue_lands_on_the_loudness_target_after_the_chain(tmp_path: Path) -> None:
+    """T2 on FX3: the chain's one-pass normaliser left the programme at -15.3 LUFS (target -14 ±1) and QC blocked the
+    draft. The Audio Engineer measures the assembled dialogue through its chain and adds a final trim after it."""
+    from bangonpro.ai_engine.agents import audio_graphics_qc as agq
+    from bangonpro.ai_engine.state import AudioFilterSpec
+
+    media = tmp_path / "loud.mp4"
+    _make_media(media)
+    st = _state(tmp_path, media)
+    st.intent.restore_audio = True
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="cut",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "loud", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    for tid, stream in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"p_{tid}", track_id=tid, in_frame=_f(11.5), out_frame=_f(18.5) - 1, timeline_start=0, params={"stream": stream})
+    st.command_batches = [b.build()]
+    # a chain that misses the target by a few dB (as the one-pass normaliser did)
+    st.audio_filters = [AudioFilterSpec(filter_id="flt_a1_level", mlt_service="volume", mlt_params={"level": -3.0}, ffmpeg_filter="volume=-3dB", track_id="A1")]
+    st.ffmpeg_audio_filtergraph = "volume=-3dB"
+    out = agq.trim_to_measured_loudness(st)
+    assert out is not None and out["measured_lufs"] is not None, out
+    if abs(out["target_lufs"] - out["measured_lufs"]) <= 6.0:
+        assert abs(out["after_lufs"] - out["target_lufs"]) <= 0.3, out
+        assert st.audio_filters[-1].filter_id == "flt_a1_loudness_trim" and st.ffmpeg_audio_filtergraph.endswith(f"volume={out['trim_db']:.2f}dB")
+    else:
+        assert abs(out["trim_db"]) == 6.0  # never more than 6 dB in one go
+
+
+def test_uncertain_words_are_flagged_where_they_play(tmp_path: Path) -> None:
+    """T2 "Flag uncertain words for review": a word the recogniser was under 50% sure of gets a marker in the cut."""
+    from bangonpro.ai_engine.department.agents import _flag_uncertain_words
+    from bangonpro.ai_engine.state import TimeInterval
+
+    media = tmp_path / "w.mp4"
+    media.write_bytes(b"0")
+    st = _state(tmp_path, media)
+    words = st.transcript_segments[0].words
+    words[2]["confidence"] = 0.31  # "charlie" at 13.0 s on the master clock
+    words[4]["confidence"] = 0.92
+    st.kept_master_intervals = [TimeInterval(12.0, 12.6), TimeInterval(12.9, 18.0)]  # 12.6-12.9 s cut
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="captions", agent_role="captions", transaction_label="c",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    flagged = _flag_uncertain_words(st, b)
+    assert flagged == [words[2]["word"]]
+    m = st.review_markers[-1]
+    assert m.label.startswith("Check word") and abs(m.timeline_sec - (0.6 + (13.0 - 12.9))) < 1e-6
+    assert b.operation_count == 1
+
+
+def test_a_sentence_said_again_loses_its_first_attempt(tmp_path: Path) -> None:
+    """T2 "remove obvious false starts" / T3 "make it tighter": FX3 opens with a flubbed take of its first sentence."""
+    from bangonpro.ai_engine.department.editorial_pacing import find_retakes
+
+    media = tmp_path / "w.mp4"
+    media.write_bytes(b"0")
+    st = _state(tmp_path, media)
+
+    def seg(sid: str, t0: float, text: str) -> TranscriptSegment:
+        ws = [{"word": w, "start_sec": round(t0 + i * 0.3, 2), "end_sec": round(t0 + i * 0.3 + 0.25, 2), "timing": "asr"} for i, w in enumerate(text.split())]
+        return TranscriptSegment(segment_id=sid, start_sec=ws[0]["start_sec"], end_sec=ws[-1]["end_sec"], speaker_id="Presenter", camera_id="cam", text=text, confidence=0.9,
+                                 is_low_confidence=False, energy_db=-20.0, backend="faster_whisper", is_neural_inference=True, transcript_quality="neural_asr", words=ws)
+
+    st.transcript_segments = [
+        seg("s1", 1.0, "YouTube now gets"), seg("s2", 2.2, "twice as much as of America's TV time as Netflix."),   # the flub, split at a pause
+        seg("s3", 8.0, "YouTube now gets us twice as much as America's TV time as Netflix, and almost nobody makes TV for it."),
+        seg("s4", 13.0, "No. No."), seg("s5", 14.0, "Think about what that means."), seg("s6", 16.0, "Think about what that really means for television."),
+    ]
+    takes = find_retakes(st)
+    assert [t["text"].split()[0:3] for t in takes] == [["YouTube", "now", "gets"]], takes
+    t = takes[0]
+    assert t["start_sec"] < 1.0 and abs(t["end_sec"] - (8.0 - 0.03)) < 1e-6 and t["kept_take"].startswith("YouTube now gets us")
+
+
+def test_punch_in_scales_only_the_range_framed_for_a_talking_head(tmp_path: Path) -> None:
+    """T2 "occasional subtle punch-ins": a Transform scale on the picture over the range, split at its edges."""
+    from bangonpro.ai_engine.department.draft_qc import punch_in_ops, punch_in_rect
+
+    assert punch_in_rect(3840, 2160, 1.1) == "0=-192 -65 4224 2376 1"  # 10% larger, extra height mostly from the bottom
+    media = tmp_path / "w.mp4"
+    media.write_bytes(b"0")
+    st = _state(tmp_path, media)
+    v = DraftView(st, _single_cam_compiled())  # three 150-frame clips at 0, 150, 300
+    ops = punch_in_ops(v, v.s(200), v.s(260), scale=1.1)
+    kinds = [o["type"] for o in ops]
+    assert kinds == ["split_clip", "split_clip", "add_effect"], ops
+    assert ops[0]["params"]["split_frame"] == 200 and ops[1]["params"]["split_frame"] == 260
+    assert ops[2]["clip_id"] == ops[0]["params"]["new_clip_id"] and ops[2]["params"]["properties"]["rect"].startswith("0=")
+    with pytest.raises(ValueError):
+        punch_in_ops(v, 1.0, 1.1)  # under half a second
+
+
+def test_ledger_reads_list_numbers_as_numbering_not_facts() -> None:
+    """T2 on FX3: a numbered list "1. Sets 2. Multiple cameras 3. Formats" was reported as inventing the numbers 2 and 3."""
+    from types import SimpleNamespace
+
+    from bangonpro.ai_engine.department.coverage_ledger import verify
+
+    clip = SimpleNamespace(params={"clip_kind": "kdenlivetitle", "graphic_kind": "stat_card", "title": "1. Sets\n2. Multiple cameras\n3. Formats", "display_name": "Stat Card: x"},
+                           timeline_start=600, timeline_end_inclusive=899)
+    fake = SimpleNamespace(clip=clip)
+    made_up = SimpleNamespace(params={"clip_kind": "kdenlivetitle", "graphic_kind": "callout", "title": "40% of viewers", "display_name": "Callout: 40%"},
+                              timeline_start=1000, timeline_end_inclusive=1100)
+    compiled = SimpleNamespace(v2_clips=[fake.clip], v1_clips=[], a1_clips=[], captions=[], audio_filters=[], fps=60.0, width=3840, height=2160)
+    st = SimpleNamespace(transcript_segments=[SimpleNamespace(text="Sets, multiple cameras, formats you can explain in one sentence.")], metadata={}, review_markers=[],
+                         media_assets={}, rough_cut_shots=[], setup_delay_sec=0.0)
+    doc = {"draft_qc": {"defects": []}, "artifacts": {}}
+    rows = {r["capabilities"][0]: r for r in verify("Use simple diagrams or numbered steps.\nNever invent facts.", compiled, doc, st)}
+    assert rows["diagrams"]["status"] == "done" and rows["no_invention"]["status"] == "done", rows
+    compiled.v2_clips.append(made_up)
+    rows = {r["capabilities"][0]: r for r in verify("Never invent facts.", compiled, doc, st)}
+    assert rows["no_invention"]["status"] == "not_done" and "40" in rows["no_invention"]["reason"]

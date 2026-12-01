@@ -992,6 +992,45 @@ def prepare_audio_restoration(state: ProjectAnalysisState) -> list[AudioFilterSp
     return audio_filters
 
 
+def trim_to_measured_loudness(state: ProjectAnalysisState, *, max_db: float = 6.0) -> dict[str, Any] | None:
+    """Measure the assembled dialogue through the restoration chain and add a final gain so it lands on the target.
+
+    V1.8 (T2 on FX3): the chain's one-pass EBU R128 normaliser left a 68 s programme at -15.3 LUFS against -14 (±1),
+    and Quality Control blocked the draft. A gain before the normaliser would be undone by it, so the trim is the
+    last stage of the dialogue track (and of its ffmpeg twin, which Quality Control measures through). Measured
+    again after the trim; nothing is changed when the assembled dialogue cannot be measured.
+    """
+    if not state.intent.restore_audio or not state.audio_filters or not state.command_batches:
+        return None
+    from bangonpro.ai_engine.department.draft_qc import DraftView, _dialogue_lufs
+    from bangonpro.ai_engine.project_builder import compile_command_batches
+
+    chain = str(state.ffmpeg_audio_filtergraph or "")
+    if not chain or ";" in chain:
+        return {"measured_lufs": None, "why": "more than one dialogue chain"}
+    target = float(_loudness_target(state))
+    try:
+        compiled = compile_command_batches(state.command_batches)
+    except (ValueError, KeyError) as exc:
+        return {"measured_lufs": None, "why": f"no assembled dialogue yet ({exc})"}
+    compiled.audio_filters = [{"mlt_service": f.mlt_service, "filter_id": f.filter_id} for f in state.audio_filters if f.enabled]
+    view = DraftView(state, compiled)
+    lufs, how = _dialogue_lufs(view)
+    out: dict[str, Any] = {"target_lufs": target, "measured_lufs": lufs, "method": how, "trim_db": 0.0}
+    if lufs is None:
+        return out
+    delta = round(max(-max_db, min(max_db, target - lufs)), 2)
+    if abs(delta) >= 0.3:
+        state.audio_filters.append(AudioFilterSpec(
+            filter_id="flt_a1_loudness_trim", mlt_service="volume", mlt_params={"level": delta, "gain": f"{delta:.2f}dB"}, ffmpeg_filter=f"volume={delta:.2f}dB",
+            track_id="A1", enabled=True, rationale=f"Measured {lufs:.1f} LUFS after the chain; {delta:+.1f} dB lands the dialogue on {target:.1f} LUFS"))
+        state.ffmpeg_audio_filtergraph = f"{chain},volume={delta:.2f}dB"
+        out["trim_db"] = delta
+        out["after_lufs"] = _dialogue_lufs(view)[0]
+    state.metadata["loudness_trim"] = out
+    return out
+
+
 def emit_audio_ops(state: ProjectAnalysisState, builder: TimelineCommandBuilder) -> int:
     """Emit audio restoration, microphone level-matching and music-duck operations."""
     if not state.intent.restore_audio:

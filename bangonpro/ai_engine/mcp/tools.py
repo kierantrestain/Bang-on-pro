@@ -41,7 +41,7 @@ INSTRUCTIONS = (
     "Bang On Pro is a video editor with a production department of 14 specialist agents. You do the editing work as those agents. "
     "Times are timeline seconds. Start with bop_status and bop_project; bop_transcript, bop_search and bop_media tell you what is in the footage; "
     "bop_frames shows you source or rendered frames as a contact sheet (notes you leave are returned next time, so look again only for a new moment). "
-    "Edit with bop_switch_camera, bop_remove_range, bop_move_range, bop_place_asset, bop_add_title or bop_edit (native operations, see bop_ops), always as the agent "
+    "Edit with bop_switch_camera, bop_remove_range, bop_move_range, bop_place_asset, bop_add_title, bop_add_graphic, bop_punch_in or bop_edit (native operations, see bop_ops), always as the agent "
     "that owns the change (bop_agents) and with the revision you inspected. For a creative brief: bop_task begin (with checks that prove it is done), "
     "edit, then bop_task complete: QC verifies the actual draft and corrects high-confidence defects. bop_history undoes. Nothing is published; "
     "the editor reviews the draft in Bang On Pro."
@@ -50,7 +50,7 @@ INSTRUCTIONS = (
 _ACTIVITY = {"bop_status": "checking the project", "bop_project": "reading the timeline", "bop_media": "going through the media", "bop_transcript": "reading what is said",
              "bop_search": "searching the footage", "bop_frames": "looking at frames", "bop_audio": "measuring the sound", "bop_qc": "checking the cut",
              "bop_edit": "editing", "bop_switch_camera": "switching cameras", "bop_remove_range": "cutting", "bop_move_range": "moving a section", "bop_place_asset": "placing an asset",
-             "bop_add_title": "adding a title", "bop_history": "undoing", "bop_run_agent": "running an agent", "bop_revise": "revising", "bop_task": "working on a task",
+             "bop_add_title": "adding a title", "bop_add_graphic": "adding a graphic", "bop_punch_in": "punching in", "bop_history": "undoing", "bop_run_agent": "running an agent", "bop_revise": "revising", "bop_task": "working on a task",
              "bop_preview": "rendering a preview", "bop_vertical": "making a vertical clip", "bop_lock": "protecting a range", "bop_agents": "reading agent briefs", "bop_ops": "reading the tool guide"}
 
 T_NUM = {"type": "number", "minimum": 0}
@@ -86,7 +86,9 @@ OP_GUIDE = {
     "compound": {"bop_switch_camera": "picture to another camera over a range at the same moment, dialogue untouched (reactions, wides)",
                  "bop_remove_range": "cut a range from every track and close the gap", "bop_move_range": "move a section to another point (ripple), all tracks together",
                  "bop_place_asset": "B-roll / still graphic on V2 with position and fades",
-                 "bop_add_title": "lower third or title card from the native template"},
+                 "bop_add_title": "lower third or title card from the native template",
+                 "bop_add_graphic": "animated title card, section heading (topic_card), callout, stat card, comparison or chart; text only from what is said",
+                 "bop_punch_in": "scale the picture over a range (subtle punch-in on a statement, or to cover a jump cut)"},
 }
 
 
@@ -233,6 +235,25 @@ class BopTools:
             ops = place_asset_ops(v, media_ref, file_path, float(args["start"]), float(args["duration"]), source_in_sec=float(args.get("source_in", 0.0)), is_image=is_image,
                                   rect=rect, fade_sec=float(args.get("fade", 0.0)), media_duration_sec=media_dur, name=Path(file_path).name if file_path else "")
             return ops, args.get("agent", "graphics"), f"Place {Path(file_path).name if file_path else media_ref} at {args['start']}s"
+        if name == "bop_punch_in":
+            from bangonpro.ai_engine.department.draft_qc import punch_in_ops
+
+            try:
+                ops = punch_in_ops(v, float(args["start"]), float(args["end"]), scale=float(args.get("scale", 1.1)))
+            except ValueError as exc:
+                raise ToolError("INVALID_OPERATION", str(exc)) from exc
+            return ops, args.get("agent", "vfx"), f"Punch in {args.get('scale', 1.1):g}x {args['start']}-{args['end']}s"
+        if name == "bop_add_graphic":
+            from bangonpro.ai_engine.department.draft_qc import (
+                GRAPHIC_KINDS,
+                graphic_ops,
+            )
+
+            if args["kind"] not in GRAPHIC_KINDS:
+                raise ToolError("INVALID_ARGUMENT", f"kind must be one of {', '.join(GRAPHIC_KINDS)}")
+            ops = graphic_ops(v, args["kind"], args["text"], start_sec=float(args["start"]), duration_sec=float(args.get("duration", 3.5)), subtitle=args.get("subtitle", ""),
+                              position=args.get("position"))
+            return ops, args.get("agent", "graphics"), f"{args['kind'].replace('_', ' ').title()} '{args['text'][:40]}' at {args['start']}s"
         if name == "bop_add_title":
             op = {"type": "add_lower_third", "start": args["start"], "duration": args.get("duration", 4.0),
                   "params": {"speaker_name": args["text"], "title": args["text"], "subtitle": args.get("subtitle", ""), "position": args.get("position", "bottom_left")}}
@@ -474,6 +495,12 @@ class BopTools:
     def add_title(self, args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
         return self._compound("bop_add_title", args)
 
+    def add_graphic(self, args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+        return self._compound("bop_add_graphic", args)
+
+    def punch_in(self, args: dict[str, Any], ctx: CallContext) -> dict[str, Any]:
+        return self._compound("bop_punch_in", args)
+
     def _compound(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         ops, agent, label = self.plan_ops(name, args, self._view())
         if not ops and name == "bop_switch_camera":
@@ -691,6 +718,16 @@ class BopTools:
             Tool("bop_add_title", "Add title", "A lower third or title card from the native template on V2.",
                  {"required": ["expected_revision", "text", "start"], "properties": {"agent": T_AGENT, "expected_revision": T_REV, "text": {"type": "string", "minLength": 1}, "subtitle": {"type": "string"},
                                                                                       "start": T_NUM, "duration": {"type": "number", "exclusiveMinimum": 0}, "position": {"type": "string"}, "task_id": T_TASK}}, self.add_title),
+            Tool("bop_punch_in", "Punch in", "Scale the picture (1.02-1.5, typically 1.08-1.15) over a timeline range, framed for a talking head; sound untouched. "
+                 "Emphasises a statement or covers a jump cut.",
+                 {"required": ["expected_revision", "start", "end"], "properties": {"agent": T_AGENT, "expected_revision": T_REV, "start": T_NUM, "end": T_NUM,
+                                                                                   "scale": {"type": "number", "minimum": 1.02, "maximum": 1.5}, "task_id": T_TASK}}, self.punch_in),
+            Tool("bop_add_graphic", "Add graphic", "An animated graphic on V2 from the Graphics templates: title_card (opening title), topic_card (section heading), "
+                 "callout (a spoken phrase, fact or number), stat_card, comparison, chart or lower_third. Text must come from what is said; it avoids the captions.",
+                 {"required": ["expected_revision", "kind", "text", "start"], "properties": {"agent": T_AGENT, "expected_revision": T_REV,
+                                                                                            "kind": {"type": "string", "enum": ["title_card", "topic_card", "callout", "stat_card", "comparison", "chart", "lower_third"]},
+                                                                                            "text": {"type": "string", "minLength": 1}, "subtitle": {"type": "string"}, "start": T_NUM,
+                                                                                            "duration": {"type": "number", "exclusiveMinimum": 0}, "position": {"type": "string"}, "task_id": T_TASK}}, self.add_graphic),
             Tool("bop_history", "History", "list the agent edits, or undo / redo the last one.", {"properties": {"action": {"type": "string", "enum": ["list", "undo", "redo"]}, "agent": T_AGENT}}, self.history),
             Tool("bop_lock", "Protect", "Protect a timeline range or a track from further agent edits (only the editor can unlock).",
                  {"properties": {**rng, "track": {"type": "string", "enum": ["V1", "V2", "A1", "A2"]}, "agent": T_AGENT}}, self.lock, idempotent=True),

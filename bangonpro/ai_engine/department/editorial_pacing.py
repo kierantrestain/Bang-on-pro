@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import bisect
 import itertools
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -111,6 +112,10 @@ def resolve_pacing_rules(state: ProjectAnalysisState) -> dict[str, Any]:
     pacing = brief["directives"].get("pacing", "natural")
     rules["brief_pacing"] = pacing
     rules["keep_every_word"] = bool(brief["directives"].get("keep_every_word"))
+    # V1.8 (T2 "remove obvious false starts and unnecessary repetition", T3 "make it tighter"): a sentence said again
+    # straight away (a retake) loses its first attempt. Removing whole sentences is opt-in: the brief or a revision asks.
+    rules["remove_retakes"] = bool(er.get("remove_retakes")) or bool(
+        re.search(r"false starts?|\bretakes?\b|repeated takes?|unnecessary repetition|second takes?", str(state.instruction or state.intent.raw_instruction or ""), re.IGNORECASE))
     # V1.8: an explicit "cut all the silences" removes every pause (a natural-pause request still wins).
     rules["remove_all_silence"] = bool(brief["directives"].get("remove_all_silence")) and not (brief["directives"].get("loose") or brief["directives"].get("keep_natural_pauses"))
     if rules["remove_all_silence"]:
@@ -125,7 +130,7 @@ def resolve_pacing_rules(state: ProjectAnalysisState) -> dict[str, Any]:
         for k in ("natural_pause_sec", "turn_pause_sec", "protected_pause_max_sec"):
             rules[k] = float(rules[k]) * 1.5
     if rules["keep_every_word"]:
-        rules.update({"remove_false_starts": False, "remove_stutters": False, "remove_repeated_phrases": False, "remove_fillers": False})
+        rules.update({"remove_false_starts": False, "remove_stutters": False, "remove_repeated_phrases": False, "remove_fillers": False, "remove_retakes": False})
     for k, (lo, hi) in _BOUNDS.items():
         try:
             rules[k] = float(min(hi, max(lo, float(rules[k]))))
@@ -159,6 +164,7 @@ class PacingPlan:
             "cuts": self.cuts,
             "pauses": self.pauses,
             "disfluencies": self.disfluencies,
+            "retakes_removed": [d for d in self.disfluencies if d.get("kind") == "retake"],
             "stats": {
                 "interior_cuts": len(self.cuts),
                 "removed_sec": round(removed, 3),
@@ -712,6 +718,60 @@ def find_disfluencies(state: ProjectAnalysisState, rules: dict[str, Any]) -> lis
 # ---------------------------------------------------------------------------
 # Kept intervals
 # ---------------------------------------------------------------------------
+RETAKE_SIMILARITY = 0.7
+RETAKE_MAX_GAP_SEC = 8.0
+RETAKE_MIN_GAP_SEC = 0.5
+RETAKE_MIN_WORDS = 6
+
+
+def find_retakes(state: ProjectAnalysisState) -> list[dict[str, Any]]:
+    """Sentences said again straight away: the first attempt is a false start (a retake), the second is kept.
+
+    FX3 opens "YouTube now gets twice as much as of America's TV time as Netflix." and the speaker says it again
+    cleanly after a pause. Only obvious takes: two consecutive sentences by one speaker, the second starting 0.5-8 s
+    after the first ends, the first at least six words long and matching the start of the second at least 70% (words in
+    order). The first attempt is removed, from its first word to the second's first word. Short sentences and a
+    sentence restated straight on ("Think about what that means. Think about what that really means.") stay: that
+    is delivery, not a retake.
+    """
+    import difflib
+
+    # Whole sentences from the words (segments split at every pause: "YouTube now gets" | "twice as much ...")
+    units: list[dict[str, Any]] = []
+    cur: list[dict[str, Any]] = []
+    spk = None
+    for seg in sorted(et.spoken_segments(state.transcript_segments), key=lambda x: x.start_sec):
+        if not getattr(seg, "is_neural_inference", False) or not et.words_have_asr_timing(seg):
+            continue
+        for w in et.segment_words(seg):
+            if cur and (seg.speaker_id != spk or float(w["start_sec"]) - float(cur[-1]["end_sec"]) > 2.0):
+                units.append({"start": cur[0]["start_sec"], "end": cur[-1]["end_sec"], "text": " ".join(x["word"] for x in cur), "speaker": spk, "segment_id": seg.segment_id})
+                cur = []
+            cur.append(w)
+            spk = seg.speaker_id
+            if et.ends_sentence(w["word"]):
+                units.append({"start": cur[0]["start_sec"], "end": cur[-1]["end_sec"], "text": " ".join(x["word"] for x in cur), "speaker": spk, "segment_id": seg.segment_id})
+                cur = []
+    if cur:
+        units.append({"start": cur[0]["start_sec"], "end": cur[-1]["end_sec"], "text": " ".join(x["word"] for x in cur), "speaker": spk, "segment_id": None})
+    out: list[dict[str, Any]] = []
+    for a, b in itertools.pairwise(units):
+        gap = float(b["start"]) - float(a["end"])
+        if a["speaker"] != b["speaker"] or not RETAKE_MIN_GAP_SEC <= gap <= RETAKE_MAX_GAP_SEC:
+            continue
+        ta = [t for t in (et.norm_token(w) for w in str(a["text"]).split()) if t]
+        tb = [t for t in (et.norm_token(w) for w in str(b["text"]).split()) if t]
+        if len(ta) < RETAKE_MIN_WORDS or len(tb) < RETAKE_MIN_WORDS:
+            continue
+        ratio = difflib.SequenceMatcher(None, ta, tb[:len(ta)], autojunk=False).ratio()
+        if ratio < RETAKE_SIMILARITY:
+            continue
+        out.append({"start_sec": round(float(a["start"]) - 0.03, 4), "end_sec": round(float(b["start"]) - 0.03, 4), "kind": "retake", "text": str(a["text"]),
+                    "segment_id": a.get("segment_id"), "speaker_id": a["speaker"], "word_count": len(ta), "similarity": round(ratio, 3),
+                    "kept_take": str(b["text"])[:120]})
+    return out
+
+
 def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rules: dict[str, Any] | None = None) -> PacingPlan:
     """Kept master-clock intervals after setup-delay trim, pause compression and disfluency removal."""
     rules = dict(rules or resolve_pacing_rules(state))
@@ -823,7 +883,12 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
                     cuts.append({"start_sec": round(g[0], 4), "end_sec": round(g[1], 4), "kind": "interruption_gap", "reason": f"recording interruption {iv.duration_sec:.1f}s"})
 
     disfl = find_disfluencies(state, rules) if (state.intent.build_rough_cut or remove_silence) else []
-    disfl = [d for d in disfl if d["start_sec"] >= start_bound and d["end_sec"] <= end_bound]
+    if rules.get("remove_retakes") and (state.intent.build_rough_cut or remove_silence):
+        takes = find_retakes(state)
+        disfl = [d for d in disfl if not any(t["start_sec"] <= d["start_sec"] and d["end_sec"] <= t["end_sec"] for t in takes)] + takes
+    disfl = [d for d in disfl if d["start_sec"] >= start_bound - 0.05 and d["end_sec"] <= end_bound]
+    for d in disfl:
+        d["start_sec"] = max(d["start_sec"], start_bound)
     for _attempt in range(3):
         all_cuts = sorted(cuts + [{"start_sec": d["start_sec"], "end_sec": d["end_sec"], "kind": f"disfluency:{d['kind']}", "reason": f"removed {d['kind'].replace('_', ' ')} '{d['text']}'"} for d in disfl], key=lambda c: c["start_sec"])
         kept, merged = _kept_from_cuts(start_bound, end_bound, all_cuts)

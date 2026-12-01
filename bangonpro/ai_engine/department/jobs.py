@@ -525,7 +525,10 @@ class ProductionJob:
         with worker_session(self.dir, command="rerun" if start_agent else "run"):
             self._t_run = time.perf_counter()
             try:
-                return self._run_owned(start_agent=start_agent, progress_callback=progress_callback)
+                doc = self._run_owned(start_agent=start_agent, progress_callback=progress_callback)
+                if start_agent is None:
+                    doc = self._director_pass()
+                return doc
             except (WorkerTerminated, KeyboardInterrupt) as exc:
                 self._record_stop(exc)
                 raise
@@ -733,6 +736,54 @@ class ProductionJob:
             self._add_processing_time(time.perf_counter() - t_job)
             self._event("media_ingest", "blocked_insufficient_storage", {"error": str(exc)})
             self._save(force=True)
+        return self.doc
+
+    # Parts of a brief the deterministic agents cannot decide: what the title says, where sections start, which spoken
+    # facts deserve a callout, where to punch in, which take is the false start, how the programme opens and ends.
+    _CREATIVE = frozenset({"title_card", "topic_cards", "callouts", "diagrams", "motion_graphics", "punch_ins", "false_starts", "opening", "ending"})
+
+    def _director_pass(self, *, reasoner: Any = None) -> dict[str, Any]:
+        """V1.8 (T2, one Director): after an autonomous production, the Director carries out the brief's creative parts.
+
+        The agents' draft is checked against the brief (``_verify_brief_ledger``); every creative instruction it does
+        not show yet goes, verbatim, to the Director with the whole brief as context. The Director edits the draft as
+        the owning agents, Quality Control verifies, and the ledger is verified again on the result. Without an
+        authorised subscription nothing is sent and each instruction stays "not done" with its reason.
+        """
+        if self.doc.get("mode") not in AUTONOMOUS_MODES or self.doc.get("status") not in ("draft_ready", "awaiting_review", "completed_with_errors"):
+            return self.doc
+        ledger = (self.doc.get("brief_coverage") or {}).get("ledger") or []
+        todo = [r["text"] for r in ledger if r["status"] != "done" and set(r.get("capabilities") or []) & self._CREATIVE]
+        if not todo:
+            return self.doc
+        try:
+            plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+            brief = str(plan.get("editor_brief") or plan.get("brief") or "")
+        except (OSError, ValueError):
+            brief = ""
+        instruction = ("The production agents have cut, captioned, mixed and graded the draft. Carry out these parts of the editor's brief, which the draft "
+                       "does not show yet:\n- " + "\n- ".join(todo) + ("\nThe editor's whole brief, for context:\n" + brief[:1800] if brief else ""))
+        self._finalising("Directing the creative parts of the brief")
+        self._event("executive", "director_pass_started", {"instructions": todo})
+        self._save(force=True)
+        from bangonpro.ai_engine.mcp.__main__ import reasoning_fallback
+
+        try:
+            out = reasoning_fallback(str(self.dir), instruction, {"revision": len(self.doc.get("revisions", [])) + 1, "status": "director_pass"}, reasoner=reasoner)
+        except Exception as exc:  # noqa: BLE001 - the draft stands; the ledger says what was not done
+            out = {"status": "failed", "error": str(exc)[:300]}
+        fresh = ProductionJob(self.dir)
+        self.doc = fresh.doc
+        st = self._latest_state()
+        self.rebuild_draft(st)
+        self._verify_brief_ledger(st)
+        res = out.get("result") or {}
+        self.doc["director_pass"] = {"status": out.get("status"), "path": out.get("path"), "reasoner": out.get("reasoner"), "edits": res.get("edits"),
+                                     "instructions": todo, "unresolved": [u.get("message") for u in res.get("unresolved") or []][:10],
+                                     **({"reasoning": out["reasoning"]} if out.get("reasoning") else {}), **({"error": out["error"]} if out.get("error") else {})}
+        self.doc.pop("finalising", None)
+        self._event("executive", "director_pass_finished", {"status": out.get("status"), "edits": res.get("edits")})
+        self._save(force=True)
         return self.doc
 
     def _verify_brief_ledger(self, st: ProjectAnalysisState) -> None:

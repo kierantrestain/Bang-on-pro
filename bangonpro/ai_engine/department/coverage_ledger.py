@@ -46,6 +46,7 @@ CAPABILITIES: list[tuple[str, str]] = [
     ("graphics_clear", r"clear of my face|overlapping graphics"),
 ]
 _HEADING = re.compile(r"^[^a-z]*[A-Z]{3,}[^a-z]*$")
+_ENUMERATOR = re.compile(r"(?m)(?:^|\s)\d{1,2}[.)](?=\s)")  # "1. Sets 2. Multiple cameras": list numbering, not a fact
 _GRAPHIC_PREFIX = re.compile(r"^(title|topic|lower third|callout|stat|diagram|steps|list|quote|section)[^:]*:", re.IGNORECASE)
 
 
@@ -148,7 +149,7 @@ def verify(brief: str, compiled: Any, doc: dict[str, Any], st: Any) -> list[dict
         return ("done", f"{len(g)} callouts: {listed(g)}") if g else ("not_done", "No text callouts are on the timeline.")
 
     def diagrams() -> tuple[str, str]:
-        g = kinds("diagram", "numbered_steps", "steps", "list", "chart")
+        g = kinds("diagram", "numbered_steps", "steps", "list", "chart") + [x for x in graphics if len(_ENUMERATOR.findall(x["text"])) >= 2 and x["kind"] not in ("diagram", "numbered_steps", "steps", "list", "chart")]
         return ("done", listed(g)) if g else ("not_done", "No diagram or numbered steps were added.")
 
     def motion() -> tuple[str, str]:
@@ -227,7 +228,7 @@ def verify(brief: str, compiled: Any, doc: dict[str, Any], st: Any) -> list[dict
         for g in graphics:
             if g["kind"] in ("title_card", "title", "topic_card", "section_heading", "lower_third"):
                 continue
-            for num in re.findall(r"\d+(?:[.,]\d+)?", g["text"]):
+            for num in re.findall(r"\d+(?:[.,]\d+)?", _ENUMERATOR.sub(" ", g["text"])):
                 if num.replace(",", ".") not in spoken.replace(" .", ".").replace(",", "."):
                     made_up.append(f"'{g['text'][:40]}' ({num} is never said)")
         return ("not_done", "; ".join(made_up[:4])) if made_up else ("done", "every number in the callouts is spoken in the recording" if graphics else "no facts were added")

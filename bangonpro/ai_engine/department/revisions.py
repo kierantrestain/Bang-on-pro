@@ -124,6 +124,8 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
         f = 0.85 if natural else 0.6  # "tighten ... but keep the natural conversation" = gentle
         er(natural_pause_sec=round(pd["natural_pause_sec"] * f, 3), turn_pause_sec=round(pd["turn_pause_sec"] * f, 3),
            beat_pause_sec=round(pd["beat_pause_sec"] * (0.9 if natural else 0.7), 3), min_pause_saving_sec=round(pd["min_pause_saving_sec"] * 0.75, 3))
+        if not natural:
+            er(remove_retakes=True)  # a tighter edit also loses a sentence's false first attempt
         agents.add("rough_cut")
         actions.append("Tighter pacing" + (", keeping conversational beats" if natural else ""))
     elif natural:
