@@ -42,10 +42,12 @@ def _role(st: Any, cam: str) -> str:
 
 def _centres(st: Any, cam: str, t0: float, t1: float) -> list[tuple[float, float]]:
     s = ((st.metadata.get("visual_analysis") or {}).get(cam) or {}).get("samples") or {}
+    heads = s.get("head_x") or [None] * len(s.get("t", []))
     out = []
-    for t, box in zip(s.get("t", []), s.get("box", []), strict=False):
+    for t, box, head in zip(s.get("t", []), s.get("box", []), heads, strict=False):
         if t is not None and box and t0 - 0.5 <= t <= t1 + 0.5:
-            out.append((float(t), (float(box[0]) + float(box[2])) / 2.0))
+            # the face, when found, rather than the centre of everything skin-coloured (hands included)
+            out.append((float(t), float(head) if head is not None else (float(box[0]) + float(box[2])) / 2.0))
     return out
 
 

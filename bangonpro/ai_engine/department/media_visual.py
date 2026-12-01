@@ -29,7 +29,7 @@ from typing import Any
 import numpy as np
 from scipy import ndimage
 
-VISUAL_VERSION = "1.2.2-visual-2"
+VISUAL_VERSION = "1.8-visual-3"  # V1.8: head_x (face-centred reframing)
 THUMB_W = 96
 MAX_METADATA_SAMPLES = 1200
 
@@ -63,9 +63,10 @@ def frame_stats(rgb01: np.ndarray, prev: np.ndarray | None) -> dict[str, Any]:
     skin_share = float(skin.mean())
     neutral_rgb = rgb01[neu].mean(axis=0) if neu.sum() >= 12 else flat.mean(axis=0)
     motion = float(np.mean(np.abs(rgb01 - prev))) if prev is not None and prev.shape == rgb01.shape else None
-    box, src = None, None
+    box, src, head_x = None, None, None
     if skin.sum() >= max(6, 0.004 * skin.size):
         box, src = _largest_blob_box(skin), "skin"
+        head_x = _head_x(skin)
     if box is None and prev is not None and prev.shape == rgb01.shape:
         mv = np.abs(rgb01 - prev).mean(axis=-1) > 0.06
         if mv.sum() >= max(6, 0.004 * mv.size):
@@ -84,8 +85,28 @@ def frame_stats(rgb01: np.ndarray, prev: np.ndarray | None) -> dict[str, Any]:
         "motion": motion,
         "box": box,
         "box_source": src,
+        "head_x": head_x,
         "hist": hist,
     }
+
+
+def _head_x(skin: np.ndarray) -> float | None:
+    """Horizontal centre (0..1) of the head: the top 40% of the highest sizeable skin region.
+
+    V1.8 (T10, FX3 vertical short): the largest skin region takes in gesturing hands, and a crop on its centre cut the
+    face off at the frame edge. In a talking head the face is the highest skin region; hands are below it.
+    """
+    lab, n = ndimage.label(ndimage.binary_opening(skin, iterations=1) if skin.sum() > 40 else skin)
+    if n == 0:
+        return None
+    sizes = ndimage.sum(np.ones_like(lab), lab, index=np.arange(1, n + 1))
+    big = [k + 1 for k in range(n) if sizes[k] >= max(4.0, 0.25 * float(sizes.max()))]
+    tops = {k: int(np.where(lab == k)[0].min()) for k in big}
+    k = min(big, key=lambda b: tops[b])
+    ys, xs = np.where(lab == k)
+    cut = ys.min() + 0.4 * (ys.max() - ys.min() + 1)
+    xs = xs[ys <= cut]
+    return round(float(xs.mean() + 0.5) / skin.shape[1], 4) if xs.size else None
 
 
 def _largest_blob_box(mask: np.ndarray) -> list[float] | None:
@@ -230,6 +251,7 @@ def summarise(times: list[float], rows: list[dict[str, Any]], *, duration: float
         "motion": [None if r["motion"] is None else round(r["motion"], 5) for r in rows],
         "box": [r["box"] for r in rows],
         "box_source": [r["box_source"] for r in rows],
+        "head_x": [r.get("head_x") for r in rows],
     }
     out.update(
         {

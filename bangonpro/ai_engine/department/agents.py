@@ -1668,8 +1668,9 @@ def run_distribution(ctx: AgentContext) -> AgentOutcome:
     if want_hl and not (master and Path(master).is_file()):
         review.append("Highlight reel planned but not rendered (master export not requested/approved)")
     social_clips = st.metadata.get("social_clips") or []
-    if want_social and social_clips and st.rough_cut_shots and not st.metadata.get("visual_analysis"):
-        _ensure_visual_analysis(ctx)
+    va_now = st.metadata.get("visual_analysis") or {}
+    if want_social and social_clips and st.rough_cut_shots and (not va_now or any("head_x" not in ((v or {}).get("samples") or {}) for v in va_now.values())):
+        _ensure_visual_analysis(ctx)  # missing, or sampled before the head estimate existed
     if want_social and social_clips and st.rough_cut_shots:
         # V1.3: subject-aware 9:16 clips as editable native projects; proxies are rendered and checked
         from bangonpro.ai_engine.commands import validate_timeline_command_batch

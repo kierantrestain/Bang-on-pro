@@ -1222,6 +1222,29 @@ def melt_env() -> dict[str, str]:
     return env
 
 
+# YouTube's recommended SDR upload bitrates (Mbit/s) by frame height, for standard / high (48-60 fps) frame rates
+_YOUTUBE_MBPS = ((2160, 45, 68), (1440, 16, 24), (1080, 8, 12), (720, 5, 7.5), (0, 2.5, 4))
+
+
+def _mbps(rate: str) -> float:
+    v = str(rate).strip().upper()
+    try:
+        return float(v[:-1]) / 1000.0 if v.endswith("K") else float(v[:-1]) if v.endswith("M") else float(v) / 1e6
+    except ValueError:
+        return 0.0
+
+
+def master_video_bitrate(preset_rate: str, width: int, height: int, fps: float) -> str:
+    """The master's video bitrate: the preset's, raised to YouTube's recommendation for the sequence's own size and rate.
+
+    V1.8 (T10 "the YouTube preset renders at source resolution and frame rate"): the master is rendered at the source's
+    format (3840x2160 at 59.94 on FX3), and a 1080p preset's 12 Mbit/s starves it; YouTube recommends 53-68 for 4K60.
+    """
+    row = next(r for r in _YOUTUBE_MBPS if min(width, height) >= r[0] or r[0] == 0)
+    rec = row[2] if fps >= 47 else row[1]
+    return f"{max(_mbps(preset_rate), rec):g}M"
+
+
 def render_kdenlive_project_with_melt(
     kdenlive_path: str | Path,
     output_mp4_path: str | Path,
@@ -1319,6 +1342,8 @@ def run_project_emit_export_stage(
 
     export_probe: dict[str, Any] | None = None
     rendered_path: Path | None = None
+    # The sequence's own format (it follows the footage), not the profile's template size
+    master_bitrate = master_video_bitrate(str(preset_cfg.get("video_bitrate", "6M")), int(compiled.width), int(compiled.height), float(compiled.fps))
 
     if state.intent.export_video and not state.dry_run:
         token.check("before melt export")
@@ -1330,9 +1355,11 @@ def run_project_emit_export_stage(
             rendered_path,
             video_codec=str(preset_cfg.get("video_codec", "libx264")),
             audio_codec=str(preset_cfg.get("audio_codec", "aac")),
-            video_bitrate=str(preset_cfg.get("video_bitrate", "6M")),
+            video_bitrate=master_bitrate,
             audio_bitrate=str(preset_cfg.get("audio_bitrate", "192k")),
+            preset="veryfast",
         )
+        export_probe["video_bitrate_requested"] = master_bitrate
         state.artifacts["rendered_video"] = str(rendered_path)
         state.metadata["export_probe"] = export_probe
 

@@ -1115,6 +1115,13 @@ def prepare_captions(state: ProjectAnalysisState) -> list[CaptionCue]:
     caption_style = effective["caption_style"]
     enable_captions = bool(graphics_rules.get("enable_captions", True)) and state.intent.add_captions
     captions = _build_edited_captions(state) if enable_captions else []
+    # V1.8 (T10 "the .srt matches the captions"): cue times are put on the timeline's frame boundaries once, so the
+    # .srt, the .ass and the timeline captions carry the same times (they differed by up to a frame).
+    fps = float(state.fps)
+    for cue in captions:
+        f0 = state.sec_to_frame(cue.start_sec)
+        f1 = max(f0 + 1, state.sec_to_frame(cue.end_sec))
+        cue.start_sec, cue.end_sec = round(f0 / fps, 6), round(f1 / fps, 6)
     state.captions = captions
 
     if enable_captions and captions:
@@ -1145,7 +1152,7 @@ def emit_caption_ops(state: ProjectAnalysisState, builder: TimelineCommandBuilde
     caption_style = get_effective_profile_settings(state.profile)["caption_style"]
     for cue in state.captions:
         in_f = state.sec_to_frame(cue.start_sec)
-        out_f = max(in_f, state.sec_to_frame(cue.end_sec))
+        out_f = max(in_f, state.sec_to_frame(cue.end_sec) - 1)  # inclusive last frame: the cue ends at its end boundary
         builder.add_operation(
             "add_caption",
             track_id="V2",
