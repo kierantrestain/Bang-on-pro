@@ -780,7 +780,26 @@ void AiAssistantDock::applyExecutionResponse(const TimelineCommandResponse &resp
         setStatusBadge(tr("Pending Approval"), QStringLiteral("proposal"));
         appendActivityLog(QStringLiteral("TimelineEngine"), tr("Batch '%1' is awaiting approval.").arg(response.requestId), QStringLiteral("INFO"));
     } else {
-        setStatusBadge(commandStatusToString(response.status), QStringLiteral("error"));
+        // V1.8: say plainly that nothing changed and which step failed, where the editor is looking; the raw
+        // status and the full message stay in the activity log.
+        QString failedStep;
+        QString failedWhy = response.errorMessage;
+        for (const TimelineOperationResult &res : qAsConst(response.results)) {
+            if (!res.applied && !res.message.isEmpty() && !res.metadata.value(QStringLiteral("rolled_back")).toBool()) {
+                failedWhy = res.message;
+                for (int i = 0; i < m_diffTree->topLevelItemCount(); ++i) {
+                    if (m_diffTree->topLevelItem(i)->data(kColOpType, kOpIdRole).toString() == res.opId) {
+                        failedStep = m_diffTree->topLevelItem(i)->text(kColOpType);
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        setStatusBadge(tr("Not applied"), QStringLiteral("error"));
+        m_proposalSummaryLabel->setText(failedStep.isEmpty() ? tr("Not applied - the timeline is unchanged. %1").arg(failedWhy)
+                                                             : tr("Not applied - the timeline is unchanged. Step '%1' failed: %2").arg(failedStep, failedWhy));
+        m_proposalSummaryLabel->setToolTip(response.errorMessage);
         appendActivityLog(QStringLiteral("TimelineEngine"),
                           tr("Batch '%1' status=%2: %3").arg(response.requestId, commandStatusToString(response.status), response.errorMessage),
                           QStringLiteral("ERROR"));

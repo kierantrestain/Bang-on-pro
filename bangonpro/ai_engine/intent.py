@@ -352,9 +352,13 @@ def parse_production_instruction(
         r"\b(setup\s*delays?|pre[\s-]*roll|leader|slate|intro\s+wait|"
         r"(?:trim|remove)\s+(?:the\s+)?setup)\b"
     )
+    # V1.8: "cut all the silences" (plural, quantified) used to match nothing, so the AI Assistant asked
+    # for clarification on the most common request; the phrases match the revision fast path's.
     silence_mentioned = _has(
-        r"\b(silence|dead\s*air|long\s+pauses?|pauses?|tighten\s+(?:pacing|pauses)|"
-        r"(?:remove|trim|cut)\s+(?:the\s+)?(?:silence|dead\s*air|pauses?|gaps?))\b"
+        r"\b(silences?|silent\s+(?:parts?|bits?|gaps?|sections?)|dead\s*air|long\s+pauses?|pauses?|"
+        r"tighten\s+(?:pacing|pauses)|jump[\s-]?cut(?:s|\s+style|\s+it)?|"
+        r"(?:remove|trim|cut|delete|kill|strip|lose|drop|get\s+rid\s+of)\s+(?:out\s+)?(?:all\s+|every\s+|each\s+|any\s+)?(?:of\s+)?"
+        r"(?:the\s+|those\s+|my\s+)?(?:silences?|silent\s+(?:parts?|bits?|gaps?)|dead\s*air|pauses?|gaps?))\b"
     )
     cut_mentioned = _has(
         r"\b(first\s*cut|rough\s*cut|broadcast\s+cut|"

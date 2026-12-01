@@ -54,6 +54,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QInputDialog>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMainWindow>
@@ -3229,6 +3230,27 @@ void BangOnProIntegration::approveBatchSelection(const QString &requestId, const
     // NEVER overwrite expectedRevision silently. Delegate strictly to TimelineCommandEngine so stale
     // revisions, manual edits, project/sequence switches, and broken partial selections are enforced.
     const TimelineCommandResponse resp = m_engine->approveBatchWithSelection(requestId, opSet, QStringLiteral("user"), rebaseToCurrentRevision);
+
+    // V1.8: the outcome of every approval is saved beside its proposal, step by step, so a failure can be
+    // diagnosed after the fact (the panel's log scrolls away; acceptance tests read this file).
+    if (!m_aiOutputDir.isEmpty()) {
+        QJsonArray results;
+        for (const TimelineOperationResult &r : resp.results) {
+            results.append(QJsonObject{{QStringLiteral("op_id"), r.opId},
+                                       {QStringLiteral("applied"), r.applied},
+                                       {QStringLiteral("created_id"), r.createdId},
+                                       {QStringLiteral("message"), r.message},
+                                       {QStringLiteral("metadata"), r.metadata}});
+        }
+        const QJsonObject outcome{{QStringLiteral("request_id"), requestId},
+                                  {QStringLiteral("status"), commandStatusToString(resp.status)},
+                                  {QStringLiteral("error"), resp.errorMessage},
+                                  {QStringLiteral("previous_revision"), double(resp.previousRevision)},
+                                  {QStringLiteral("current_revision"), double(resp.currentRevision)},
+                                  {QStringLiteral("selected_operations"), opSet.size()},
+                                  {QStringLiteral("results"), results}};
+        writeFileAtomic(m_aiOutputDir + QStringLiteral("/apply_result.json"), QJsonDocument(outcome).toJson(QJsonDocument::Indented));
+    }
 
     if (resp.status == CommandStatus::RevisionConflict) {
         const ProposalFreshnessReport freshness = m_engine->validateProposalFreshness(requestId);

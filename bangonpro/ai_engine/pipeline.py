@@ -182,6 +182,16 @@ def run_production_pipeline(
         state.metadata["model_dir"] = str(Path(model_dir).expanduser().resolve())
     if asr_model_id is not None:
         state.metadata["asr_model_id"] = asr_model_id
+    elif any((intent.transcribe, intent.remove_silence, intent.add_captions, intent.build_rough_cut, intent.multicam_switch)):
+        # V1.8: the AI Assistant never named a model, so it cut silences from voice activity alone (no word
+        # edges: words were clipped at nearly every cut). Use an installed local Whisper model, as the
+        # production department does; without one the VAD path is unchanged.
+        from bangonpro.ai_engine.department.agents import select_local_asr_model
+
+        auto = select_local_asr_model(state.metadata.get("model_dir"))
+        if auto:
+            state.metadata["asr_model_id"] = auto
+            state.metadata["asr_model_auto_selected"] = True
     if provider_config:
         state.metadata["provider_config"] = {
             "provider_id": str(provider_config.get("provider_id", "local_deterministic")),

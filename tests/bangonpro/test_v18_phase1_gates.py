@@ -475,3 +475,32 @@ def test_move_range_reorders_every_track_without_overlap(tmp_path: Path) -> None
     assert [x[1] for x in v1] == [0, 75, 225, 375] and v1[-1] == (75, 375, 450), v1
     with pytest.raises(ValueError):
         move_range_ops(v, 150 / fps, 300 / fps, 200 / fps)  # destination inside the section
+
+
+# ---------------------------------------------------------------------- AI Assistant panel (in-app test on FX3)
+def test_ai_assistant_understands_cut_all_the_silences() -> None:
+    """In the running app the AI Assistant answered "Could not map 'cut all the silences'" (the rule only knew
+    the singular "silence"), so no proposal was made and Accept & apply never became available."""
+    from bangonpro.ai_engine.intent import parse_production_instruction
+
+    for text in ("cut all the silences", "remove all the pauses", "get rid of the dead air", "cut out every silence", "remove the silent parts", "jump cut it"):
+        i = parse_production_instruction(text)
+        assert not i.needs_clarification and i.remove_silence, text
+        assert not (i.add_captions or i.add_lower_thirds or i.multicam_switch or i.build_rough_cut), text
+    both = parse_production_instruction("cut all the silences and add captions")
+    assert both.remove_silence and both.add_captions and not both.needs_clarification
+    assert parse_production_instruction("Add captions and put a city montage over the guest").needs_clarification
+
+
+def test_ai_assistant_uses_an_installed_speech_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The panel's engine never named a model, so silences were cut from voice activity alone and words were
+    clipped at nearly every cut (9 on FX3). It now picks an installed local model, as the department does."""
+    from bangonpro.ai_engine import pipeline
+    from bangonpro.ai_engine.department import agents
+
+    seen: list[str | None] = []
+    monkeypatch.setattr(agents, "select_local_asr_model", lambda model_dir, requested=None: seen.append(model_dir) or "faster-whisper-small")
+    snap = tmp_path / "timeline_state.json"
+    snap.write_text(json.dumps({"api_version": "1.0", "state": {"clips": [], "media_bin": []}}), encoding="utf-8")
+    state, _ = pipeline.run_production_pipeline(instruction="cut all the silences", inputs=None, output_dir=str(tmp_path / "out"), plan_only=True, project_state=snap)
+    assert seen and state.metadata.get("asr_model_id") == "faster-whisper-small" and state.metadata.get("asr_model_auto_selected")

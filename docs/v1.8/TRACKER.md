@@ -213,5 +213,23 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   showed it (no provider installed).
 - **Verification at this checkpoint (macOS, bundled Python)**: full suite (see the commit); FX3 T1 PASS
   (unchanged figures); FX3 T1b fails only T1.7 (unchanged, diagnosed above); long-form journey PASS.
+- **In-app test of the AI Assistant (T4 start)**: the CI-built app (DMG from `c9690d200`, SHA-256 checked) driven by
+  its own acceptance runner (`BANGONPRO_AUTOTEST`: import the FX3 clip, "cut all the silences", Generate, Accept &
+  apply, Undo), with an isolated home so it never touches the owner's settings or provider sign-ins:
+  1. *The panel did not understand the request*: "Could not map 'cut all the silences'…" — the panel's parser
+     (`ai_engine/intent.py`) only matched the singular "silence". Fixed (plural and quantified phrasings, "get rid of
+     the dead air", "jump cut it"); `test_ai_assistant_understands_cut_all_the_silences`.
+  2. *The panel cut on loudness alone*: it never named a speech model, so it ran voice-activity detection only and
+     clipped 9 words on FX3. It now picks an installed local Whisper model as the department does
+     (`pipeline.run_production_pipeline`); headless, the panel's engine then passes every T1 check on FX3
+     (`test_ai_assistant_uses_an_installed_speech_model`).
+  3. *Accept & apply failed in the real app* (the owner's original report reproduced): the proposal (58 steps:
+     import, sequence, tracks, 18 clips, markers) came back `execution_failed`, timeline unchanged. The project
+     stayed at Kdenlive's default HD 1080p 25 fps (the "switch to the clip's 4K 59.94 profile?" banner is not
+     answered by anything). The engine's reason was only in the scrolling activity log, so the cause is not yet
+     identified. Every approval now writes `apply_result.json` beside its proposal (status, error, each step's
+     result) and the panel says "Not applied - the timeline is unchanged. Step '…' failed: …". Next: rerun with
+     the next CI build and fix the failing step.
+  4. Seen in passing: the show profile defaults to "Podcast multicam" for a single-camera talking head (defect 10).
 - **Next**: the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
   model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).
