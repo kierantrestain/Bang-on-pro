@@ -111,14 +111,24 @@ def picture_scales(project: Path, tl, fps: float) -> list[tuple[float, float, fl
     return out
 
 
-def render(project: Path, out: Path) -> Path | None:
+def _melt(project: Path, out: Path, *extra: str) -> Path | None:
     if not shutil.which("melt"):
         return None
     env = dict(os.environ, SDL_AUDIODRIVER="dummy", QT_QPA_PLATFORM="offscreen")
-    cmd = ["melt", str(project), "-consumer", f"avformat:{out}", "vcodec=libx264", "preset=ultrafast", "crf=26", "acodec=aac", "ab=192k", "ar=48000",
-           "pix_fmt=yuv420p", "real_time=-1", "s=1280x720"]
-    res = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=3600, check=False)
-    return out if res.returncode == 0 and out.is_file() and out.stat().st_size > 50_000 else None
+    res = subprocess.run(["melt", str(project), *extra[:2], "-consumer", f"avformat:{out}", *extra[2:], "real_time=-1"], env=env, capture_output=True, text=True,
+                         timeout=3600, check=False)
+    return out if res.returncode == 0 and out.is_file() and out.stat().st_size > 1000 else None
+
+
+def render_audio(project: Path, out: Path) -> Path | None:
+    """The draft's sound through MLT's own chain (what the app plays), without decoding the 4K picture: a full
+    4K render was killed by the system (out of memory) on a 16 GB Mac half way through."""
+    return _melt(project, out, "", "", "video_off=1", "acodec=pcm_s16le", "ar=48000")
+
+
+def render_frame(project: Path, frame: int, out: Path) -> Path | None:
+    """One frame of the draft (picture, effects and grade as the app renders them)."""
+    return _melt(project, out, f"in={frame}", f"out={frame}", "vcodec=libx264", "preset=ultrafast", "crf=18", "an=1", "s=1280x720", "pix_fmt=yuv420p")
 
 
 def lufs(path: Path) -> float | None:
@@ -196,15 +206,16 @@ def main(argv: list[str] | None = None) -> int:
     cues = len(re.findall(r"-->", srt.read_text(encoding="utf-8", errors="replace"))) if srt.is_file() else 0
     checks.append(_check("T2.7", "Captions", cues >= 5, cues, ">= 5 cues", srt.name if srt.is_file() else "no captions.srt"))
 
-    rendered = None if a.no_render else render(proj, out / "t2_render.mp4")
-    lv = lufs(rendered) if rendered else None
+    audio = None if a.no_render else render_audio(proj, out / "t2_audio.wav")
+    lv = lufs(audio) if audio else None
     checks.append(_check("T2.8", "Cleaned audio at -14 LUFS ±1 (rendered draft)", None if lv is None else abs(lv - TARGET_LUFS) <= LUFS_TOL, lv, f"{TARGET_LUFS} ±{LUFS_TOL}",
-                         "measured on a melt render of the draft" if lv is not None else "not rendered"))
+                         "measured on the draft's sound rendered by melt (the app's own audio chain)" if lv is not None else "not rendered"))
     colour = []
-    if rendered and pw:
-        for t in (pw[len(pw) // 4]["tl_start"], pw[len(pw) // 2]["tl_start"], pw[3 * len(pw) // 4]["tl_start"]):
+    if not a.no_render and pw:
+        for k, t in enumerate((pw[len(pw) // 4]["tl_start"], pw[len(pw) // 2]["tl_start"], pw[3 * len(pw) // 4]["tl_start"])):
             src_t = next((s0 + (t - t0) for t0, s0, d in cmap if t0 <= t < t0 + d), None)
-            r, s = frame_stats(rendered, t), frame_stats(src, src_t) if src_t is not None else None
+            frame = render_frame(proj, round(t * fps), out / f"t2_frame_{k}.mp4")
+            r, s = (frame_stats(frame, 0.0) if frame else None), (frame_stats(src, src_t) if src_t is not None else None)
             if r and s:
                 colour.append({"t": round(t, 2), "luma": [round(s[0], 1), round(r[0], 1)], "saturation": [round(s[1], 3), round(r[1], 3)]})
     natural = bool(colour) and all(abs(c["luma"][1] - c["luma"][0]) <= 0.25 * max(30.0, c["luma"][0]) + 20 and 0.75 <= (c["saturation"][1] + 1e-3) / (c["saturation"][0] + 1e-3) <= 1.35 for c in colour)

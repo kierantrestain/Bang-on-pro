@@ -767,6 +767,31 @@ def switch_camera_ops(v: DraftView, start_sec: float, end_sec: float, camera_id:
     return ops
 
 
+def _quietest(v: DraftView, lo: float, hi: float, edge: float = 0.04) -> float | None:
+    """Master time of the quietest 30 ms in [lo + edge, hi - edge] of the dialogue, or None without audio."""
+    if hi - lo < 2 * edge + 0.03 or v.st.sync_result is None:
+        return None
+    import numpy as np
+
+    from bangonpro.ai_engine.department.editorial_pacing import (
+        ENERGY_WINDOW_SEC,
+        _dialogue_envelope,
+    )
+
+    env = _dialogue_envelope(v.st)
+    if env is None:
+        return None
+    db, _thr, cam = env
+    a = v.st.sync_result.source_time(cam, lo + edge)
+    b = v.st.sync_result.source_time(cam, hi - edge)
+    i0, i1 = max(0, int(a / ENERGY_WINDOW_SEC)), min(len(db), int(b / ENERGY_WINDOW_SEC) + 1)
+    if i1 - i0 < 3:
+        return None
+    seg = np.convolve(np.asarray(db[i0:i1], dtype=np.float64), np.ones(3) / 3.0, mode="valid")
+    k = int(np.argmin(seg)) + 1  # centre of the quietest 3-window run
+    return lo + edge + (i0 + k) * ENERGY_WINDOW_SEC - a + ENERGY_WINDOW_SEC / 2.0
+
+
 def snap_out_of_words(v: DraftView, t_sec: float, spans: list[tuple[float, float, str]] | None = None, pad_sec: float = 0.1) -> float:
     """A timeline time moved clear of every word's sound, with the same padding the silence cuts keep.
 
@@ -792,9 +817,19 @@ def snap_out_of_words(v: DraftView, t_sec: float, spans: list[tuple[float, float
     def in_gap(lo: float, hi: float, aim: float) -> float:
         return min(max(aim, lo + pad_sec), hi - pad_sec) if hi - lo >= 2 * pad_sec else (lo + hi) / 2.0
 
-    before = in_gap(prev_end, w[0], w[0] - pad_sec)
-    after = in_gap(w[1], next_start, w[1] + pad_sec)
-    target = before if abs(m - before) <= abs(after - m) else after
+    # The quietest moment of the silence beside the word, within 0.4 s of it (V1.8, T3 on FX3: the tail of "close."
+    # ran 0.15 s past the measured word end; a fixed pad still cut through it, the quietest point did not).
+    before = _quietest(v, max(prev_end, w[0] - 0.4), w[0]) or in_gap(prev_end, w[0], w[0] - pad_sec)
+    after = _quietest(v, w[1], min(next_start, w[1] + 0.4)) or in_gap(w[1], next_start, w[1] + pad_sec)
+    # The side follows where the edge sits in the word (past its middle: after it); the other side only when this one
+    # has no silence at all (the word runs straight into the next).
+    gap_before, gap_after = w[0] - prev_end, next_start - w[1]
+    want_after = m >= (w[0] + w[1]) / 2.0
+    if want_after and gap_after < 0.03 <= gap_before:
+        want_after = False
+    elif not want_after and gap_before < 0.03 <= gap_after:
+        want_after = True
+    target = after if want_after else before
     t2 = t_sec + (target - m)
     lo, hi = v.s(clip.timeline_start), v.s(clip.timeline_end_inclusive + 1)
     return min(max(t2, lo), hi)

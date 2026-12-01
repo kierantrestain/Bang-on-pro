@@ -65,6 +65,10 @@ REQUESTS: list[dict] = [
 def department(*args: str, timeout: int = 1800) -> dict:
     """Run ``python -m bangonpro.ai_engine.department`` and return its JSON output."""
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    # Test runs learn into their own store: the editor's learned skills and preferences are never read or changed
+    # (V1.8: a skill learned from one draft replayed on a test request and cut through a word).
+    env.setdefault("BANGONPRO_INTEL_DIR", str(Path(os.environ.get("BANGONPRO_TEST_LEARNING_DIR", "/tmp/bop-acceptance-learning")) / "intelligence"))
+    env.setdefault("BANGONPRO_PREFS_DIR", str(Path(os.environ.get("BANGONPRO_TEST_LEARNING_DIR", "/tmp/bop-acceptance-learning")) / "prefs"))
     p = subprocess.run([sys.executable, "-m", "bangonpro.ai_engine.department", *args], capture_output=True, text=True, timeout=timeout, env=env, check=False)
     out = p.stdout.strip()
     try:
@@ -136,6 +140,12 @@ def zoom_keyframes(path: Path, tl: Timeline) -> list[tuple[float, float]]:
                         out.append(((pos + int(m.group(1))) / fps, round(scale, 4)))
             pos += max(0, n)
     return out
+
+
+def cut_points(tl: Timeline) -> list[float]:
+    """Timeline seconds where one picture clip ends and the next begins."""
+    v1 = tl.primary("video")
+    return [round(tl.sec(c.tl_start), 3) for c in (v1.clips[1:] if v1 else [])]
 
 
 def title_texts(path: Path) -> list[str]:
@@ -232,10 +242,17 @@ def judge(req: dict, job_dir: Path, base: dict, raw_words: list[dict], words: li
             post_same = post_same and abs(d - shift) < 0.02
         inside_before = b - a
         inside_after = (b + (shift or 0.0)) - a
-        changed = inside_after < inside_before - 0.02
-        add("Only the selected range changes, and it gets tighter", pre_same and post_same and changed,
-            {"before_range_unchanged": pre_same, "after_range_unchanged": post_same, "range_sec": [round(inside_before, 2), round(inside_after, 2)]},
-            "outside identical; inside shorter", f"selection {a}-{b} s on the draft")
+        # T3's requirement is that only the range changes. "Punchier" may tighten it, re-cut it or re-frame it
+        # (punch-ins): any of these inside, nothing outside. (Earlier harness versions demanded "shorter" only.)
+        shorter = inside_after < inside_before - 0.02
+        reframed = [round(t, 2) for t, sc in zoom_keyframes(proj, tl) if a - 0.05 <= t <= b + (shift or 0.0) + 0.05 and sc > 1.02]
+        base_cuts = sum(1 for c in base["cut_points"] if a < c < b)
+        cuts_now = sum(1 for c in cut_points(tl) if a < c < b + (shift or 0.0))
+        changed = shorter or bool(reframed) or cuts_now != base_cuts
+        add("Only the selected range changes (tighter, re-cut or re-framed)", pre_same and post_same and changed,
+            {"before_range_unchanged": pre_same, "after_range_unchanged": post_same, "range_sec": [round(inside_before, 2), round(inside_after, 2)],
+             "punch_ins_inside": reframed, "cuts_inside": [base_cuts, cuts_now]},
+            "outside identical; inside changed", f"selection {a}-{b} s on the draft")
     return checks
 
 
@@ -263,7 +280,7 @@ def main(argv: list[str] | None = None) -> int:
     base_rows = clip_rows(base_proj)
     base_pw = programme_words(base_tl, words)
     nf = find_phrase(base_pw, "Netflix, 7.7%") or next(({"tl_start": w["tl_start"]} for w in base_pw if normal_word(w["word"]) in ("77", "7")), {"tl_start": float("nan")})
-    base = {"duration": base_tl.sec(base_tl.duration_frames), "programme_words": base_pw, "netflix_77_at": nf["tl_start"],
+    base = {"duration": base_tl.sec(base_tl.duration_frames), "programme_words": base_pw, "netflix_77_at": nf["tl_start"], "cut_points": cut_points(base_tl),
             "source_fillers": sum(1 for w in words if normal_word(w["word"]) in FILLERS)}
 
     rows = []

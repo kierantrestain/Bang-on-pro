@@ -657,12 +657,14 @@ def test_a_range_edge_just_after_a_word_gets_the_cut_padding(tmp_path: Path) -> 
     def master(t: float) -> float:
         return v.audio_master_at(v.f(t))
 
-    # 10 ms after "echo": moved into the silence, 0.1 s after the word (within a frame)
-    assert abs(master(snap_out_of_words(v, tl(14.31), spans)) - 14.4) <= 1.5 / v.c.fps
-    # just before "foxtrot": 0.1 s before it
-    assert abs(master(snap_out_of_words(v, tl(14.79), spans)) - 14.7) <= 1.5 / v.c.fps
-    # between "foxtrot" and "golf" the silence is too short to pad both: its middle
-    assert abs(master(snap_out_of_words(v, tl(15.02), spans)) - 15.03) <= 1.5 / v.c.fps
+    def clear_of_words(m: float) -> bool:
+        return all(not (w[0] + 0.01 < m < w[1] - 0.01) for w in spans)
+
+    # 10 ms after "echo", just before "foxtrot", and in the short silence between "foxtrot" and "golf": each edge
+    # moves into the silence beside the word (its quietest moment), never more than 0.4 s from the word
+    for t, word in ((14.31, (14.0, 14.3)), (14.79, (14.8, 15.0)), (15.02, (14.8, 15.0))):
+        m = master(snap_out_of_words(v, tl(t), spans))
+        assert clear_of_words(m) and min(abs(m - word[0]), abs(m - word[1])) <= 0.4 + 1.5 / v.c.fps, (t, m)
     # a time already clear of every word is left where it is
     assert snap_out_of_words(v, tl(14.55), spans) == tl(14.55)
 

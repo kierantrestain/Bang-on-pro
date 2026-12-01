@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -113,6 +114,10 @@ def instruct(job: str, instruction: str, *, allow: list[str] | None = None, rang
     return after_rules(job, instruction, rec, allow=allow, range_timeline=range_timeline, reasoner=reasoner)
 
 
+# A request for a change relative to the draft ("tighter", "punchier", "more reactions"): changing nothing fails it.
+_RELATIVE = re.compile(r"\b(tighter|tighten|punchier|snappier|faster|quicker|pacier|shorter|shorten|more|less|fewer|better|stronger|improve|speed (?:it|this) up)\b", re.IGNORECASE)
+
+
 def after_rules(job: str, instruction: str, rec: dict[str, Any], *, allow: list[str] | None = None, range_timeline: tuple[float, float] | None = None,
                 reasoner: Any = None) -> dict[str, Any]:
     """What the built-in rules did decides the next step: done, or the Director takes the request.
@@ -125,6 +130,10 @@ def after_rules(job: str, instruction: str, rec: dict[str, Any], *, allow: list[
 
     if rec.get("status") not in ("not_understood", "needs_selection") and rec.get("changed") is not False:
         return {"path": "rules", "revision": rec}
+    if rec.get("changed") is False and not _RELATIVE.search(instruction):
+        # "cut all the silences" on a draft with none left: the request already holds; nothing is the right answer
+        # (V1.8 T3: handing it on let a learned skill cut a word on a draft that needed no change).
+        return {"path": "rules", "revision": {**rec, "message": "Nothing to change: the draft already does this."}}
     if rec.get("changed") is False:
         j = ProductionJob(job)
         open_revs = [r for r in j.doc.get("revisions", []) if (r.get("snapshot") or r.get("kind") == "agents") and not r.get("undone")]

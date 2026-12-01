@@ -40,6 +40,10 @@ def run_department(brief: str, source: Path, job_root: Path, job_id: str, model_
     cmd = [sys.executable, "-m", "bangonpro.ai_engine.department", "run", brief, "--inputs", str(source), "--profile", profile, "--mode", "assisted",
            "--job-root", str(job_root), "--job-id", job_id, "--model-dir", str(model_dir), "--asr-model", asr_model]
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT) + os.pathsep + os.environ.get("PYTHONPATH", "")}
+    # Test runs learn into their own store: the editor's learned skills and preferences are never read or changed
+    # (V1.8: a skill learned from one draft replayed on a test request and cut through a word).
+    env.setdefault("BANGONPRO_INTEL_DIR", str(Path(os.environ.get("BANGONPRO_TEST_LEARNING_DIR", "/tmp/bop-acceptance-learning")) / "intelligence"))
+    env.setdefault("BANGONPRO_PREFS_DIR", str(Path(os.environ.get("BANGONPRO_TEST_LEARNING_DIR", "/tmp/bop-acceptance-learning")) / "prefs"))
     t0 = time.monotonic()
     proc = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=str(REPO_ROOT), timeout=7200)
     (job_root / f"{job_id}.log").write_text(proc.stdout + "\n--- stderr ---\n" + proc.stderr, encoding="utf-8")
