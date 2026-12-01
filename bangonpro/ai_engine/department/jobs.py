@@ -1202,12 +1202,15 @@ class ProductionJob:
                             e["replay_status"], e["replay_messages"] = row["status"], row["messages"][:5]
                 if compiled.captions_edited:
                     regenerate_captions(compiled, self.draft_dir)
-                protect_manual_edits(project, layer)
+                if not self._keep_manual_version(project):
+                    protect_manual_edits(project, layer)  # drafts emitted before V1.8 kept no copy to compare with
             else:
                 compiled = compile_command_batches(batches)
+                self._keep_manual_version(project)
             self.doc["draft_qc"] = _draft_qc_summary(st, compiled)
             self._compiled = compiled  # the brief's ledger is verified on exactly this timeline
             arts["kdenlive_project"] = str(emit_kdenlive_xml(compiled, project))
+            shutil.copy2(project, self._emitted_copy(project))  # what the agents wrote, to tell an editor's change from it
             arts["otio_timeline"] = str(emit_otio_timeline(compiled, self.draft_dir / f"{st.sequence_id}_draft.otio"))
             arts["unresolved_effects"] = str(len(compiled.unresolved_effects))
             if layer.exists:
@@ -1348,8 +1351,85 @@ class ProductionJob:
         return self.run(start_agent=agent_id, progress_callback=progress_callback)
 
     # ------------------------------------------------------- conversational revisions
+    @staticmethod
+    def _emitted_copy(project: Path) -> Path:
+        return project.with_name(project.name + ".emitted")
+
+    def _keep_manual_version(self, project: Path) -> str | None:
+        """V1.8 (T7): before the draft is rewritten, a version the editor changed by hand is kept beside it.
+
+        Earlier only drafts with agent edits were protected; a hand-edited draft without any was overwritten.
+        """
+        emitted = self._emitted_copy(project)
+        if not (project.is_file() and emitted.is_file()):
+            return None
+        from bangonpro.ai_engine.department.edit_layer import file_sha256
+
+        if file_sha256(project) == file_sha256(emitted):
+            return None
+        keep = project.with_name(f"{project.stem}_manual_{time.strftime('%Y%m%d_%H%M%S')}{project.suffix}")
+        shutil.copy2(project, keep)
+        self._event("executive", "manual_edit_preserved", {"kept_as": keep.name})
+        return str(keep)
+
+    def _manual_edit_scope(self, st: ProjectAnalysisState) -> dict[str, Any] | None:
+        """V1.8 (T7 "the editor trims a clip by hand, then asks to tighten the pacing: the trim is untouched").
+
+        When the draft differs from what the agents last wrote, the editor's picture clips are read back onto the
+        master clock. Every range the editor changed is locked for this and later revisions, and the editor's
+        version is the previous edit a revision keeps (``apply_revision_scope``), so the trim survives the re-cut.
+        With agent edits on the draft as well, the changed ranges are locked but the editor's cut is not replayed
+        (the agents' edits would be applied twice); the editor's version is kept beside the draft either way.
+        """
+        project = Path(str((self.doc.get("artifacts") or {}).get("kdenlive_project") or ""))
+        emitted = self._emitted_copy(project)
+        if not (project.is_file() and emitted.is_file()):
+            return None
+        from bangonpro.ai_engine.department.edit_layer import EditLayer, file_sha256
+        from bangonpro.ai_engine.planner import ingest_kdenlive_project
+
+        if file_sha256(project) == file_sha256(emitted):
+            return None
+        try:
+            hand, was = ingest_kdenlive_project(project), ingest_kdenlive_project(emitted)
+        except (OSError, ValueError) as exc:
+            self._event("executive", "manual_edit_unreadable", {"error": str(exc)[:200]})
+            return None
+        fps = hand.fps
+        cam_of = {a.media_ref: cid for cid, a in st.media_assets.items()}
+        delta: dict[str, float] = {}
+        for sh in st.rough_cut_shots:
+            delta.setdefault(sh.camera_id, sh.source_in_sec - sh.master_sync_in_sec)
+
+        def spans(ctx: Any) -> list[dict[str, Any]]:
+            out = []
+            for c in sorted((c for c in ctx.clips if c.track_id == "V1" and c.media_ref in cam_of), key=lambda c: c.timeline_start):
+                cam = cam_of[c.media_ref]
+                d = delta.get(cam, float((st.sync_result.offsets_sec if st.sync_result else {}).get(cam, 0.0)))
+                out.append({"start": round(c.in_frame / fps - d, 4), "end": round((c.out_frame + 1) / fps - d, 4), "camera_id": cam, "speaker_id": None,
+                            "confidence": 1.0, "reason": "manual_edit", "needs_review": False})
+            return out
+
+        hand_spans, was_spans = spans(hand), spans(was)
+
+        def key(sp: dict[str, Any]) -> tuple[Any, int, int]:
+            return sp["camera_id"], round(sp["start"] * fps), round(sp["end"] * fps)
+
+        hk, wk = {key(x) for x in hand_spans}, {key(x) for x in was_spans}
+        changed = sorted([(x["start"], x["end"]) for x in hand_spans if key(x) not in wk] + [(x["start"], x["end"]) for x in was_spans if key(x) not in hk])
+        ranges: list[list[float]] = []
+        for a, b in changed:
+            if ranges and a <= ranges[-1][1] + 0.1:
+                ranges[-1][1] = max(ranges[-1][1], b + 0.02)
+            else:
+                ranges.append([a - 0.02, b + 0.02])
+        if not ranges:
+            return None  # a change outside the picture cut (a title, an effect) leaves the cut as it is
+        replay = not EditLayer(self.draft_dir).active_entries()
+        return {"spans": hand_spans if replay else None, "changed": [[round(a, 3), round(b, 3)] for a, b in ranges]}
+
     def _locks(self, exclude: tuple[float, float] | None = None) -> list[list[float]]:
-        out = [list(r) for r in self.doc.get("locked_ranges", [])]
+        out = [list(r) for r in self.doc.get("locked_ranges", [])] + [list(r) for r in self.doc.get("manual_locks", [])]
         for r in self.doc.get("revised_ranges", []):
             if exclude is None or r[1] <= exclude[0] or r[0] >= exclude[1]:
                 out.append(list(r))
@@ -1364,6 +1444,11 @@ class ProductionJob:
         )
 
         st_now = self._latest_state()
+        manual = self._manual_edit_scope(st_now)
+        if manual:
+            known = {tuple(r) for r in self.doc.get("manual_locks", [])}
+            self.doc.setdefault("manual_locks", []).extend(r for r in manual["changed"] if tuple(r) not in known)
+            self._event("executive", "manual_edit_respected", {"locked_ranges_sec": manual["changed"], "editor_cut_kept": manual["spans"] is not None})
         sig_before = self.project_signature()
         if range_timeline is not None:
             sel = timeline_to_master(st_now, float(range_timeline[0]), float(range_timeline[1]))
@@ -1394,11 +1479,12 @@ class ProductionJob:
         shutil.copytree(self.ckpt_dir, snap / "checkpoints", dirs_exist_ok=True)
         shutil.copy2(self.job_path, snap / "job.json")
         for f in self.draft_dir.glob("*.*"):
-            if f.suffix in (".kdenlive", ".otio", ".json", ".srt", ".ass"):
+            if f.suffix in (".kdenlive", ".otio", ".json", ".srt", ".ass", ".emitted"):
                 shutil.copy2(f, snap / f.name)
         rng = tuple(plan["range_sec"]) if plan["range_sec"] else None
         locks = self._locks(exclude=rng)
-        scope = {"range": list(rng) if rng else None, "locks": locks, "previous_spans": previous_spans(st_now)} if (rng or locks) else None
+        prev = manual["spans"] if manual and manual["spans"] else previous_spans(st_now)
+        scope = {"range": list(rng) if rng else None, "locks": locks, "previous_spans": prev} if (rng or locks) else None
         overlay = dict(plan["overlay"])
         if rng is None and overlay:  # whole-project changes accumulate; range changes live in their range
             from bangonpro.ai_engine.department.learning import deep_merge

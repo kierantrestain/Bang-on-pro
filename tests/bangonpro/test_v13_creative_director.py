@@ -187,3 +187,55 @@ def test_project_index_is_shared_timestamped_and_evidence_labelled(job: Producti
     assert all(e["evidence"] for e in idx["events"]) and idx["events"] == sorted(idx["events"], key=lambda e: (e["start_sec"], e["type"]))
     assert any("Whisper" in u for u in idx["unavailable"])  # no words here: stated, not invented
     assert all(e.get("text") is None for e in idx["events"] if e["type"] == "speech")
+
+
+@needs_media
+def test_a_hand_trim_survives_a_pacing_revision(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """T7: the editor trims a clip by hand, then asks "tighten the pacing": the manual trim is untouched.
+
+    The draft is changed the way an editor's save changes it (the second shot ends 12 frames earlier on picture and
+    sound). The revision reads the editor's cut back onto the master clock, locks the changed range, keeps the
+    editor's version beside the draft, and the re-cut keeps the trim.
+    """
+    import re
+
+    import bench_v122_compare as bc
+
+    monkeypatch.setenv("BANGONPRO_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("BANGONPRO_PREFS_DIR", str(tmp_path / "prefs"))
+    cams = bc.generate_podcast_conversation(tmp_path)
+    j = ProductionJob.create(job_root=tmp_path / "jobs", brief="Edit this podcast into a YouTube episode", inputs=[f"cam_{r}={p}" for r, p in cams.items()],
+                             profile_ref="podcast_multicam", mode="full_production_draft", options=JobOptions(), job_id="t7")
+    j.run()
+    st = j._latest_state()
+    fps = st.fps
+    shot = st.rough_cut_shots[1]
+    old_end = shot.master_sync_out_sec
+    trim = 12
+    new_end = old_end - trim / fps
+    project = Path(j.doc["artifacts"]["kdenlive_project"])
+    xml = project.read_text(encoding="utf-8")
+
+    def trim_second_entry(text: str, playlist: str) -> str:
+        m = re.search(rf'<playlist id="{playlist}">(.*?)</playlist>', text, re.DOTALL)
+        assert m, playlist
+        body = m.group(1)
+        entries = list(re.finditer(r'<entry producer="[^"]+" in="(\d+)" out="(\d+)"', body))
+        e = entries[1]
+        out = int(e.group(2)) - trim
+        new_body = body[:e.start(2)] + str(out) + body[e.end(2):]
+        return text[:m.start(1)] + new_body + text[m.end(1):]
+
+    xml = trim_second_entry(trim_second_entry(xml, "playlist_v1"), "playlist_a1")
+    project.write_text(xml, encoding="utf-8")  # the editor saves the draft
+
+    rec = ProductionJob(j.dir).revise("tighten the pacing")
+    after = ProductionJob(j.dir)
+    assert _finished(rec["status"], after.doc), rec
+    assert after.doc.get("manual_locks"), "the range the editor changed is locked"
+    assert any(abs(a - shot.master_sync_in_sec) < 0.2 and abs(b - old_end) < 0.2 for a, b in after.doc["manual_locks"]), after.doc["manual_locks"]
+    assert list(after.draft_dir.glob("*_manual_*.kdenlive")), "the editor's version is kept beside the draft"
+    spans = _spans(after)
+    # the trimmed-off tail stays out; the kept end of the shot stays in
+    assert all(c is None for c in _on_screen(spans, new_end + 0.04, old_end - 0.04)), _on_screen(spans, new_end, old_end)
+    assert all(c is not None for c in _on_screen(spans, new_end - 0.4, new_end - 0.05))
