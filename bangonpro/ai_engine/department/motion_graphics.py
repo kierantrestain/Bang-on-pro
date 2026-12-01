@@ -114,6 +114,16 @@ MOTION_TEMPLATES: dict[str, dict[str, Any]] = {
         "max_sec": 7.0,
         "default_sec": 3.8,
     },
+    "numbered_list": {
+        "kind": "numbered_list",
+        "box_w": 0.36,
+        "box_h": 0.34,
+        "position": "top_right",
+        "animation": "slide_right",
+        "min_sec": 3.0,
+        "max_sec": 9.0,
+        "default_sec": 5.0,
+    },
     "branded_transition": {
         "kind": "branded_transition",
         "box_w": 0.72,
@@ -323,11 +333,12 @@ def render_motion_graphic_xml(
 
     elif kind == "stat_card":
         metric = str(data.get("metric") or title_text or "100%")[:16]
-        label = str(data.get("label") or subtitle_text or "KEY METRIC")[:38]
+        label = str(data.get("label", subtitle_text or "KEY METRIC"))[:38]
         items.append(_xml_rect(x0, y0, w, h, plate_rgba, 0))
         items.append(_xml_rect(x0, y0, bar_w, h, accent_rgba, 1))
         items.append(_xml_text(x0 + bar_w + 22, y0 + round(h * 0.14), metric, font_family=font_family, font_size=max(40, round(height * 0.056)), font_weight=800, color_rgba="255,255,255,255", z=2))
-        items.append(_xml_text(x0 + bar_w + 22, y0 + round(h * 0.62), label, font_family=font_family, font_size=max(18, round(height * 0.022)), font_weight=600, color_rgba=muted_rgba, z=3))
+        if label:
+            items.append(_xml_text(x0 + bar_w + 22, y0 + round(h * 0.62), label, font_family=font_family, font_size=max(18, round(height * 0.022)), font_weight=600, color_rgba=muted_rgba, z=3))
 
     elif kind == "comparison":
         left_label = str(data.get("left_label") or "BEFORE")[:18]
@@ -379,12 +390,31 @@ def render_motion_graphic_xml(
         items.append(_xml_text(x0 + 24, y0 + round(h * 0.24), title_text[:48], font_family=font_family, font_size=max(28, round(height * 0.036)), font_weight=800, color_rgba="255,255,255,255", z=2))
 
     elif kind == "callout":
-        badge = str(data.get("badge") or "NOTE").upper()[:14]
+        # V1.8: a badge only when one is given (data["badge"] == "" draws none); "NOTE" stays the default for callers
+        # that never pass one, but the Director's callouts read as the spoken phrase alone.
+        badge = str(data.get("badge", "NOTE") or "").upper()[:14]
         items.append(_xml_rect(x0, y0, w, h, plate_rgba, 0))
-        badge_w = min(w // 3, max(78, len(badge) * 14 + 24))
-        items.append(_xml_rect(x0 + 14, y0 + 14, badge_w, max(26, round(h * 0.28)), accent_rgba, 1))
-        items.append(_xml_text(x0 + 22, y0 + 17, badge, font_family=font_family, font_size=max(14, round(height * 0.016)), font_weight=800, color_rgba="255,255,255,255", z=2))
-        items.append(_xml_text(x0 + 16, y0 + round(h * 0.48), (title_text or subtitle_text)[:42], font_family=font_family, font_size=max(20, round(height * 0.024)), font_weight=700, color_rgba="255,255,255,255", z=3))
+        if badge:
+            badge_w = min(w // 3, max(78, len(badge) * 14 + 24))
+            items.append(_xml_rect(x0 + 14, y0 + 14, badge_w, max(26, round(h * 0.28)), accent_rgba, 1))
+            items.append(_xml_text(x0 + 22, y0 + 17, badge, font_family=font_family, font_size=max(14, round(height * 0.016)), font_weight=800, color_rgba="255,255,255,255", z=2))
+        else:
+            items.append(_xml_rect(x0, y0, bar_w, h, accent_rgba, 1))
+        items.append(_xml_text(x0 + 16 + (0 if badge else bar_w), y0 + round(h * (0.48 if badge else 0.3)), (title_text or subtitle_text)[:42], font_family=font_family,
+                               font_size=max(20, round(height * 0.024)), font_weight=700, color_rgba="255,255,255,255", z=3))
+
+    elif kind == "numbered_list":
+        lines = [x.strip() for x in re.split(r"\n|(?:^|\s)(?=\d{1,2}[.)]\s)", title_text) if x.strip()][:6]
+        items.append(_xml_rect(x0, y0, w, h, plate_rgba, 0))
+        items.append(_xml_rect(x0, y0, bar_w, h, accent_rgba, 1))
+        top = y0 + 14
+        if subtitle_text:
+            items.append(_xml_text(x0 + bar_w + 18, top, subtitle_text.upper()[:30], font_family=font_family, font_size=max(14, round(height * 0.017)), font_weight=700, color_rgba=muted_rgba, z=2))
+            top += max(22, round(height * 0.03))
+        step = max(24, (y0 + h - 12 - top) // max(1, len(lines)))
+        for i, line in enumerate(lines):
+            items.append(_xml_text(x0 + bar_w + 18, top + i * step, line[:34], font_family=font_family, font_size=max(18, round(height * 0.023)), font_weight=700,
+                                   color_rgba="255,255,255,255", z=3))
 
     elif kind == "branded_transition":
         items.append(_xml_rect(x0, y0, w, h, plate_rgba, 0))

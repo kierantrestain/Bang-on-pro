@@ -171,7 +171,10 @@ def verify(brief: str, compiled: Any, doc: dict[str, Any], st: Any) -> list[dict
         return "done", f"{len(cues)} caption cues from {_tc(first)}"
 
     def punch() -> tuple[str, str]:
-        return ("done", f"{len(zooms)} punch-in keyframes at " + ", ".join(_tc(t) for t in zooms[:8])) if zooms else ("not_done", "No punch-ins (scale changes) are on the timeline.")
+        # "Occasional punch-ins" is plural: one is not done (T2 asks for punch-ins across at least two cuts)
+        if len(zooms) >= 2:
+            return "done", f"{len(zooms)} punch-ins at " + ", ".join(_tc(t) for t in zooms[:8])
+        return "not_done", (f"Only one punch-in, at {_tc(zooms[0])}" if zooms else "No punch-ins (scale changes) are on the timeline") + "."
 
     def dead_air() -> tuple[str, str]:
         bad = codes.get("RESIDUAL_DEAD_AIR", []) + codes.get("OPENING_DEAD_AIR", [])

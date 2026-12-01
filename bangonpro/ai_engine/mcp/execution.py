@@ -376,8 +376,9 @@ def build_prompt(instruction: str, pack: dict[str, Any], tools_guide: dict[str, 
         "PROJECT: " + json.dumps(pack, separators=(",", ":"), default=str),
         "TOOLS: " + json.dumps({"bop_switch_camera": "{agent, start, end, camera, reason}", "bop_remove_range": "{agent, start, end}", "bop_move_range": "{agent, start, end, to} (ripple move of a section; to = 0 opens with it)",
                                 "bop_place_asset": "{agent, file|media_ref, start, duration, position, fade}", "bop_add_title": "{agent, text, subtitle, start, duration}",
-                                "bop_add_graphic": "{agent: graphics, kind: title_card|topic_card|callout|stat_card|comparison|chart|lower_third, text, subtitle, start, duration}"
-                                                   " (animated; opening title = title_card at 0, section headings = topic_card, a spoken fact or number = callout;"
+                                "bop_add_graphic": "{agent: graphics, kind: title_card|topic_card|callout|stat_card|numbered_list|lower_third, text, subtitle, start, duration}"
+                                                   " (animated; opening title = title_card at 0, section headings = topic_card, a spoken fact or number = callout,"
+                                                   " spoken steps or items = numbered_list with one item per line;"
                                                    " text only from what is said)",
                                 "bop_punch_in": "{agent: vfx, start, end, scale (1.08-1.15 subtle)} (punch in on an important statement or across a jump cut)",
                                 "bop_edit": "{agent, ops:[{type, clip_id, track, start, source_in, source_out, at, params}]}", "bop_lock": "{start, end}", "ops": tools_guide.get("ops")},

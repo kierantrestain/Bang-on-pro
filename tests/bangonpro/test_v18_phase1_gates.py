@@ -781,3 +781,32 @@ def test_ledger_reads_list_numbers_as_numbering_not_facts() -> None:
     compiled.v2_clips.append(made_up)
     rows = {r["capabilities"][0]: r for r in verify("Never invent facts.", compiled, doc, st)}
     assert rows["no_invention"]["status"] == "not_done" and "40" in rows["no_invention"]["reason"]
+
+
+def test_director_graphics_never_show_template_placeholders(tmp_path: Path) -> None:
+    """T2 on FX3: callouts read "NOTE YouTube · 15.8%" and a list drawn with the comparison template showed
+    "BEFORE — AFTER —". The Director's graphics carry only the text given; comparison/chart need data it cannot give."""
+    import defusedxml.ElementTree as DET
+
+    from bangonpro.ai_engine.department.draft_qc import GRAPHIC_KINDS, graphic_ops
+
+    media = tmp_path / "w.mp4"
+    media.write_bytes(b"0")
+    st = _state(tmp_path, media)
+    v = DraftView(st, _single_cam_compiled())
+
+    def texts(ops: list[dict]) -> str:
+        xml = ops[0]["params"]["kdenlive_title_xml"]
+        return " | ".join((c.text or "") for c in DET.fromstring(xml).iter("content"))
+
+    callout = texts(graphic_ops(v, "callout", "YouTube · 15.8%", start_sec=1.0, duration_sec=3.0))
+    assert "YouTube · 15.8%" in callout and "NOTE" not in callout
+    stat = texts(graphic_ops(v, "stat_card", "15.8%", start_sec=1.0, duration_sec=3.0))
+    assert "15.8%" in stat and "KEY METRIC" not in stat
+    steps = texts(graphic_ops(v, "numbered_list", "1. Sets\n2. Multiple cameras\n3. Formats", start_sec=1.0, duration_sec=4.0, subtitle="Proper TV"))
+    assert all(x in steps for x in ("1. Sets", "2. Multiple cameras", "3. Formats")) and "BEFORE" not in steps and "AFTER" not in steps
+    assert "comparison" not in GRAPHIC_KINDS and "chart" not in GRAPHIC_KINDS
+    with pytest.raises(ValueError):
+        graphic_ops(v, "comparison", "x", start_sec=1.0, duration_sec=3.0)
+    ops = graphic_ops(v, "numbered_list", "1. a\n2. b", start_sec=1.0, duration_sec=4.0)
+    assert ops[1]["type"] == "add_effect" and ops[1]["params"]["mlt_service"] == "qtblend"  # animated like every graphic

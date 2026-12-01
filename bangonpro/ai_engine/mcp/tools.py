@@ -87,7 +87,7 @@ OP_GUIDE = {
                  "bop_remove_range": "cut a range from every track and close the gap", "bop_move_range": "move a section to another point (ripple), all tracks together",
                  "bop_place_asset": "B-roll / still graphic on V2 with position and fades",
                  "bop_add_title": "lower third or title card from the native template",
-                 "bop_add_graphic": "animated title card, section heading (topic_card), callout, stat card, comparison or chart; text only from what is said",
+                 "bop_add_graphic": "animated title card, section heading (topic_card), callout, stat card or numbered list; text only from what is said",
                  "bop_punch_in": "scale the picture over a range (subtle punch-in on a statement, or to cover a jump cut)"},
 }
 
@@ -723,9 +723,10 @@ class BopTools:
                  {"required": ["expected_revision", "start", "end"], "properties": {"agent": T_AGENT, "expected_revision": T_REV, "start": T_NUM, "end": T_NUM,
                                                                                    "scale": {"type": "number", "minimum": 1.02, "maximum": 1.5}, "task_id": T_TASK}}, self.punch_in),
             Tool("bop_add_graphic", "Add graphic", "An animated graphic on V2 from the Graphics templates: title_card (opening title), topic_card (section heading), "
-                 "callout (a spoken phrase, fact or number), stat_card, comparison, chart or lower_third. Text must come from what is said; it avoids the captions.",
+                 "callout (a spoken phrase, fact or number), stat_card (a spoken number; subtitle = its label), numbered_list (items one per line) or lower_third. "
+                 "Text must come from what is said; it avoids the captions.",
                  {"required": ["expected_revision", "kind", "text", "start"], "properties": {"agent": T_AGENT, "expected_revision": T_REV,
-                                                                                            "kind": {"type": "string", "enum": ["title_card", "topic_card", "callout", "stat_card", "comparison", "chart", "lower_third"]},
+                                                                                            "kind": {"type": "string", "enum": ["title_card", "topic_card", "callout", "stat_card", "numbered_list", "lower_third"]},
                                                                                             "text": {"type": "string", "minLength": 1}, "subtitle": {"type": "string"}, "start": T_NUM,
                                                                                             "duration": {"type": "number", "exclusiveMinimum": 0}, "position": {"type": "string"}, "task_id": T_TASK}}, self.add_graphic),
             Tool("bop_history", "History", "list the agent edits, or undo / redo the last one.", {"properties": {"action": {"type": "string", "enum": ["list", "undo", "redo"]}, "agent": T_AGENT}}, self.history),

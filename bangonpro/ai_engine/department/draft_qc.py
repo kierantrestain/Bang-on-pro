@@ -976,7 +976,9 @@ def punch_in_ops(v: DraftView, start_sec: float, end_sec: float, *, scale: float
     return ops
 
 
-GRAPHIC_KINDS = ("title_card", "topic_card", "callout", "stat_card", "comparison", "chart", "lower_third")
+# Kinds that need nothing but text. Comparison and chart templates need paired values the Director's tool does not
+# take (without them they drew "BEFORE — AFTER —" placeholders and invented bars).
+GRAPHIC_KINDS = ("title_card", "topic_card", "callout", "stat_card", "numbered_list", "lower_third")
 
 
 def graphic_ops(v: DraftView, kind: str, title: str, *, start_sec: float, duration_sec: float, subtitle: str = "", position: str | None = None,
@@ -984,8 +986,8 @@ def graphic_ops(v: DraftView, kind: str, title: str, *, start_sec: float, durati
     """An animated graphic on V2, the same native title clip and Transform (qtblend) keyframes the Graphics agent makes.
 
     V1.8 (T2): the Director could only add a plain lower third, so a brief's opening title, section headings and
-    callouts had no tool. ``kind`` is a Graphics template: title_card, topic_card (a section heading), callout,
-    stat_card, comparison, chart or lower_third.
+    callouts had no tool. ``kind`` is a Graphics template: title_card, topic_card (a section heading), callout (a spoken
+    phrase, fact or number), stat_card (a spoken number with its label), numbered_list (one item per line) or lower_third.
     """
     from bangonpro.ai_engine.agents import audio_graphics_qc as agq
     from bangonpro.ai_engine.department import editorial_graphics as eg
@@ -1012,7 +1014,8 @@ def graphic_ops(v: DraftView, kind: str, title: str, *, start_sec: float, durati
         tname = kind
         caption_align = str((st.profile.get("caption_style") or {}).get("alignment", "bottom_center"))
         pos = mg.choose_non_colliding_position(kind, position or str(tmpl["position"]), w, h, captions_active=bool(v.c.captions), caption_alignment=caption_align)
-        xml, _bbox, _val = mg.render_motion_graphic_xml(kind=kind, data={"title": title, "subtitle": subtitle, **(data or {})}, width=w, height=h, duration_frames=n,
+        given = {"badge": subtitle} if kind == "callout" else {"label": subtitle} if kind == "stat_card" else {}  # never a template placeholder
+        xml, _bbox, _val = mg.render_motion_graphic_xml(kind=kind, data={"title": title, "subtitle": subtitle, **given, **(data or {})}, width=w, height=h, duration_frames=n,
                                                       accent_hex=accent, font_family=font, position=pos)
         anim = str(tmpl.get("animation") or "slide_left")
         display = f"{'Title' if kind == 'title_card' else kind.replace('_', ' ').title()}: {title}"
