@@ -234,8 +234,11 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
      Checkpoint 1 had removed export steps only from the batch the panel *emits*, but the integration applies the
      stored proposal by the *selected operation ids*, which still held the export. The panel now leaves export
      steps out of the approved selection itself (C++ test `testAcceptLeavesExportOutOfTheApprovedSelection`).
-     The rollback restored the project exactly (same profile, tracks, clips, guides), though it reported "one or
-     more Kdenlive rollback undo lambdas returned false" - to investigate.
+     The rollback reported "one or more Kdenlive rollback undo lambdas returned false": the bridge chained undo
+     functions as `v && prevUndo()`, so the first one to fail stopped the chain and every earlier step stayed
+     applied (a partial rollback). Here the false came from a second marker on the same frame (addMarker edits
+     in place; its undo then deleted a marker already gone). Every step is now undone regardless, and an edited
+     marker is restored instead of deleted (`KdenliveTimelineBridge::composeUndoRedo`, `handleAddMarker`).
      **Still open**: the project stays at Kdenlive's default HD 1080p 25 fps under 4K 59.94 footage (frame ranges
      are converted). A draft that switches the profile when an agent's `create_sequence` meets an empty timeline
      is in `docs/v1.8/patches/profile-switch-on-create-sequence.patch` (untested in the app: a mid-batch switch

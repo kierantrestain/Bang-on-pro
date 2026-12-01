@@ -547,14 +547,19 @@ QString KdenliveTimelineBridge::resolveBinId(const QString &rawMediaRef) const
 void KdenliveTimelineBridge::composeUndoRedo(Fun localUndo, Fun localRedo)
 {
     Fun prevUndo = m_txUndo;
+    // V1.8: every step is undone (and redone) even when another step's function reports failure. With
+    // `v && prevUndo()` one false stopped the chain and every earlier step stayed applied - a partial rollback
+    // reported only as "one or more undo lambdas returned false" (in-app test: a second marker on the same frame).
     m_txUndo = [prevUndo = std::move(prevUndo), localUndo = std::move(localUndo)]() {
         const bool v = localUndo ? localUndo() : true;
-        return v && (prevUndo ? prevUndo() : true);
+        const bool rest = prevUndo ? prevUndo() : true;
+        return v && rest;
     };
     Fun prevRedo = m_txRedo;
     m_txRedo = [prevRedo = std::move(prevRedo), localRedo = std::move(localRedo)]() {
         const bool v = prevRedo ? prevRedo() : true;
-        return v && (localRedo ? localRedo() : true);
+        const bool local = localRedo ? localRedo() : true;
+        return v && local;
     };
 }
 
@@ -1878,6 +1883,10 @@ TimelineOperationResult KdenliveTimelineBridge::handleAddMarker(const std::share
     const QString label = firstNonEmptyString(op.params, {QStringLiteral("label"), QStringLiteral("comment"), QStringLiteral("name")});
     const int category = op.params.value(QStringLiteral("category_index")).toInt(-1);
     const GenTime pos(frame, fps);
+    // A marker already on this frame is edited in place by addMarker; undo must put it back, not delete it
+    // (a proposal often marks a section start and a review flag on the same frame).
+    bool existed = false;
+    const CommentedTime previous = guides->hasMarker(pos) ? guides->getMarker(pos, &existed) : CommentedTime();
 
     if (!guides->addMarker(pos, label, category)) {
         res.message = QStringLiteral("MarkerListModel::addMarker failed at frame %1").arg(frame);
@@ -1885,9 +1894,11 @@ TimelineOperationResult KdenliveTimelineBridge::handleAddMarker(const std::share
     }
 
     std::weak_ptr<MarkerListModel> weakGuides = guides;
-    Fun localUndo = [weakGuides, pos]() {
+    const QString previousLabel = previous.comment();
+    const int previousCategory = previous.markerType();
+    Fun localUndo = [weakGuides, pos, existed, previousLabel, previousCategory]() {
         if (auto locked = weakGuides.lock()) {
-            return locked->removeMarker(pos);
+            return existed ? locked->addMarker(pos, previousLabel, previousCategory) : locked->removeMarker(pos);
         }
         return false;
     };
