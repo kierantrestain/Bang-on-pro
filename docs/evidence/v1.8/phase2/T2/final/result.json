@@ -1,0 +1,214 @@
+{
+  "title": "T2 \u2014 the Appendix A brief on clip 1",
+  "job": "t2final",
+  "project": "seq_main_draft.kdenlive",
+  "duration_sec": 46.613,
+  "commit": "db6556764",
+  "director_pass": {
+    "status": "needs_attention",
+    "edits": 14,
+    "reasoner": "authenticated_cli"
+  },
+  "graphics": [
+    {
+      "kind": "title",
+      "name": "Title: Why YouTube Won TV",
+      "text": "Why YouTube Won TV",
+      "start": 0.0,
+      "end": 2.8028,
+      "animated": true
+    },
+    {
+      "kind": "callout",
+      "name": "Callout: YouTube 15.8%",
+      "text": "YouTube 15.8%",
+      "start": 4.6046000000000005,
+      "end": 6.7067000000000005,
+      "animated": true
+    },
+    {
+      "kind": "callout",
+      "name": "Callout: Netflix 7.7%",
+      "text": "Netflix 7.7%",
+      "start": 6.7067000000000005,
+      "end": 8.8088,
+      "animated": true
+    },
+    {
+      "kind": "heading",
+      "name": "Topic: The Big Screen",
+      "text": "The Big Screen",
+      "start": 14.898216666666666,
+      "end": 17.600916666666667,
+      "animated": true
+    },
+    {
+      "kind": "heading",
+      "name": "Topic: Here\u2019s the Problem",
+      "text": "Here\u2019s the Problem",
+      "start": 22.405716666666667,
+      "end": 25.208516666666668,
+      "animated": true
+    },
+    {
+      "kind": "heading",
+      "name": "Topic: Proper TV",
+      "text": "Proper TV",
+      "start": 33.40003333333333,
+      "end": 35.869166666666665,
+      "animated": true
+    },
+    {
+      "kind": "callout",
+      "name": "Numbered List: Sets\nMultiple cameras\nFormats you can explain in one sentence",
+      "text": "Sets Multiple cameras Formats you can explain in one sen",
+      "start": 35.869166666666665,
+      "end": 42.57586666666667,
+      "animated": true
+    }
+  ],
+  "checks": [
+    {
+      "id": "T2.1",
+      "name": "An opening on a strong statement",
+      "passed": null,
+      "value": null,
+      "threshold": "editorial judgement",
+      "detail": "opens: \u201c15 .8 % of everything Americans watch on their TV is YouTube. Netflix, 7 .7%, not even close.\u2026\u201d"
+    },
+    {
+      "id": "T2.2",
+      "name": "A coherent order",
+      "passed": null,
+      "value": null,
+      "threshold": "editorial judgement",
+      "detail": "123 words in 46.6s"
+    },
+    {
+      "id": "T2.3",
+      "name": "An animated title card",
+      "passed": true,
+      "value": [
+        "Why YouTube Won TV"
+      ],
+      "threshold": "title at the start, animated",
+      "detail": "'Why YouTube Won TV' 0.0-2.8s animated=True"
+    },
+    {
+      "id": "T2.4",
+      "name": "At least 2 topic headings",
+      "passed": true,
+      "value": 3,
+      "threshold": ">= 2",
+      "detail": "'The Big Screen' 14.9s; 'Here\u2019s the Problem' 22.4s; 'Proper TV' 33.4s"
+    },
+    {
+      "id": "T2.5",
+      "name": "Callouts only for facts actually spoken",
+      "passed": true,
+      "value": {
+        "callouts": 3,
+        "not_spoken": 0
+      },
+      "threshold": ">= 1, all spoken",
+      "detail": "'YouTube 15.8%'; 'Netflix 7.7%'; 'Sets Multiple cameras Formats '"
+    },
+    {
+      "id": "T2.6",
+      "name": "Punch-ins covering at least 2 jump cuts",
+      "passed": false,
+      "value": {
+        "jump_cuts": 1,
+        "covered": 1
+      },
+      "threshold": ">= 2",
+      "detail": "covered at 26.08s"
+    },
+    {
+      "id": "T2.7",
+      "name": "Captions",
+      "passed": true,
+      "value": 16,
+      "threshold": ">= 5 cues",
+      "detail": "captions.srt"
+    },
+    {
+      "id": "T2.8",
+      "name": "Cleaned audio at -14 LUFS \u00b11 (rendered draft)",
+      "passed": true,
+      "value": -14.1,
+      "threshold": "-14.0 \u00b11.0",
+      "detail": "measured on the draft's sound rendered by melt (the app's own audio chain)"
+    },
+    {
+      "id": "T2.9",
+      "name": "Natural colour (corrected, not pushed)",
+      "passed": true,
+      "value": [
+        {
+          "t": 12.64,
+          "luma": [
+            75.3,
+            95.3
+          ],
+          "saturation": [
+            0.204,
+            0.198
+          ]
+        },
+        {
+          "t": 22.98,
+          "luma": [
+            76.6,
+            99.9
+          ],
+          "saturation": [
+            0.201,
+            0.202
+          ]
+        },
+        {
+          "t": 34.67,
+          "luma": [
+            75.0,
+            99.9
+          ],
+          "saturation": [
+            0.201,
+            0.202
+          ]
+        }
+      ],
+      "threshold": "luma within \u00b125% (+20), saturation x0.75-1.35 of the source",
+      "detail": "source frame vs rendered frame at the same moment"
+    },
+    {
+      "id": "T2.10",
+      "name": "An ending on a strong thought",
+      "passed": null,
+      "value": null,
+      "threshold": "editorial judgement",
+      "detail": "ends: \u201c\u2026you want to watch again next week. Almost none of that exists on YouTube yet, that's the gap.\u201d"
+    },
+    {
+      "id": "T2.11",
+      "name": "Coverage report: every instruction, done-with-evidence or not-done-with-reason, verifiable on the timeline",
+      "passed": true,
+      "value": {
+        "instructions": 35,
+        "listed": 35,
+        "done": 21,
+        "not_done": 1,
+        "for_the_editor": 13
+      },
+      "threshold": "all listed, none claimed without the timeline showing it",
+      "detail": ""
+    }
+  ],
+  "measured_passed": false,
+  "for_a_person": [
+    "T2.1",
+    "T2.2",
+    "T2.10"
+  ]
+}

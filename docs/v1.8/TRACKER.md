@@ -45,9 +45,10 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T5 QC seeded faults | **PASS** (synthetic media, real compiled timeline) | `tests/bangonpro/test_v18_phase1_gates.py::test_t5_*` |
 | T4 apply / rollback | **Partial**: export removed from approved batches (C++); atomic rollback not yet re-engineered or GUI-tested | — |
 | T4 apply / rollback in the app | **PASS on `8064754fe`** (CI-built DMG): Accept & apply 57/57 steps into Sequence 1, project switched to 3840x2160 @ 60000/1001, every T1 check passes on the applied cut (T1.3c included), Undo leaves an empty timeline. Seen on its screenshot and fixed after it (not yet re-run in the app): transcription markers at footage times, and Kdenlive's stale "switch profile?" question | `docs/evidence/v1.8/phase2/T4/in-app-accept-and-apply.md` |
-| T3 free-form requests | **Started**: four requests on FX3 (move a section, add a title, zoom on a phrase, end on a line) carried out by the Director and judged by the harness; one exposed a clipped word (fixed). The full T3 set is not yet run | `docs/evidence/v1.8/phase2/T3/` |
+| T3 free-form requests | **PASS 10/10 on FX3** (`678292781`): each of the ten requests through the app's revision path (rules first, the Director for the rest), judged by the harness's own transcription (integrity T1.1/3c/4/5 plus a request-specific check) and undone as one step with the cut restored exactly. T3.10's check is the spec's (only the range changes; tighter, re-cut or re-framed inside) | `docs/evidence/v1.8/phase2/T3/final/result.md`, `tests/bangonpro/acceptance/run_t3.py` |
 | V1.7 long-form journey (10 min, 3 cameras) | **PASS on macOS locally and on Linux CI**. **macOS CI fails** at `8064754fe`: production now passes (the dead air of earlier runs is gone), but the revision ("Tighten the opening…") ends `completed_with_errors` with no QC block, so an agent failed; the report did not say which (it now does) | `tests/bangonpro/run_v17_longform.py` |
-| T2, T6–T15 | Not started | — |
+| T2 full brief (Appendix A) | **7/8 measured checks PASS** (`678292781`): animated title, 3 section headings, callouts only of spoken facts, captions, −14.1 LUFS on a melt render of the draft's sound, natural colour, a complete verified coverage report (35 instructions: 21 done with evidence, 1 not done with reason, 13 for the editor). **T2.6 FAIL**: punch-ins must cover at least 2 jump cuts and FX3's edit has one (the brief keeps natural pauses and the speaker barely pauses); it is covered. Opening, order and ending are for a person to judge (first and last sentences in the report) | `docs/evidence/v1.8/phase2/T2/final/` |
+| T6–T15 | Not started (T8 needs a real multi-camera sample) | — |
 
 T1 passes in the headless department pipeline. It still has to be confirmed **in the running app**
 (the live bridge applies the same batches); that needs a built binary — see "Open items".
@@ -279,5 +280,28 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
 - **macOS CI** (`build-macos-arm64.yml`) has failed on every commit of this branch in its Python QA step: first
   RESIDUAL_DEAD_AIR in the long-form journey (fixed by the words-heard-in-silence work), now the journey's revision
   step (see the long-form row). The DMG is still built and uploaded, which is how the in-app runs get their app.
+- **Checkpoint 3 (1 December, T2 and T3)**. What T2 and T3 on FX3 exposed, and what changed:
+  1. *False success*: the brief coverage said "Add a title card", "Add topic cards" and "Add motion graphics and callouts"
+     were handled while the timeline had none. Each instruction (whole sentences and bullets; capitalised headings are
+     context) is now done only when the emitted timeline shows it, with timecodes (`department/coverage_ledger.py`).
+  2. *One Director*: after an autonomous production, every creative instruction the timeline does not show yet goes
+     verbatim to the Director with the whole brief (`ProductionJob._director_pass`); new tools `bop_add_graphic`
+     (animated title card, section heading, callout, stat card, numbered list from the Graphics templates; no template
+     placeholders) and `bop_punch_in`. The VFX agent covers alternate jump cuts with a 1.1x punch-in when asked.
+  3. *Audio*: the Audio Engineer measures the assembled dialogue through its chain and trims after the normaliser
+     (FX3: −15.3 → −14.0 LUFS; −14.1 on a melt render).
+  4. *Retakes*: obvious retakes (≥6 words, ≥70% in-order match with the sentence said again after a pause) are removed
+     when the brief or "make it tighter" asks; FX3's flubbed opening is. Words the recogniser was under 50% sure of get
+     "Check word" markers.
+  5. *Revisions*: a rule revision that changes nothing and was asked for a relative change (tighter, punchier...) goes
+     to the Director, fenced to a timeline selection by temporary locks; a Director request is undone as one step; kept
+     shots no longer lose a frame per revision at 60000/1001; cut, move and punch-in edges go to the quietest moment
+     beside a word; "make three vertical shorts" works on any draft.
+  6. *Test isolation*: acceptance runs learn into their own store. Earlier runs this session wrote three candidate
+     skills into the owner's store (origin jobs `t1`, `t1-base`); the owner's own validated skill "cut all the silences"
+     (from the 30 November app run) replays one fixed cut and should be retired by the owner (it cut through "where" on
+     a draft that needed no change; the rules now answer that request first).
+  7. *Not verified yet*: none of this in the running app (the next CI DMG); the macOS CI long-form revision failure
+     (the next run names the agent); T2.6 on FX3 needs the owner's decision.
 - **Next**: find the agent that fails in the macOS CI revision; the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
   model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).

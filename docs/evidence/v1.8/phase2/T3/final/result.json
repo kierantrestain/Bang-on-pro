@@ -1,0 +1,647 @@
+{
+  "title": "T3 \u2014 free-form requests on clip 1",
+  "source": "FX3_20261107_7580.MP4",
+  "draft": "seq_main_draft.kdenlive",
+  "commit": "db6556764",
+  "draft_duration_sec": 65.949,
+  "requests": [
+    {
+      "id": 1,
+      "request": "cut all the silences",
+      "range": null,
+      "path": "rules",
+      "status": "awaiting_review",
+      "wall_sec": 58.2,
+      "edits": null,
+      "understanding": null,
+      "message": "Nothing to change: the draft already does this.",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.091s, median 0.120s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 9 / A 9",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T1.2",
+          "name": "First clip starts within 0.15 s of the first spoken word",
+          "passed": true,
+          "value": 0.115,
+          "threshold": "0..0.15",
+          "detail": "first word 'YouTube' starts 0.115s into the edit"
+        },
+        {
+          "id": "T1.3",
+          "name": "No pause longer than 0.35 s remains (silence between words)",
+          "passed": true,
+          "value": 0.35,
+          "threshold": 0.35,
+          "detail": "0 silent pause(s) over the limit; 5 gap(s) over 0.35 s hold audible non-speech sound: 0.90s at 0:04.59 (after 'Netflix.'), 1.14s at 0:20.42 (after 'YouTube.'), 0.42s at 0:25.30 (after 'means.'), 0.40s at 0:38.20 (after 'problem,'), 0.40s at 0:56.62 (after 'week.')"
+        },
+        {
+          "id": "T1.3b",
+          "name": "No silent stretch longer than 0.35 s in the assembled dialogue (acoustic)",
+          "passed": true,
+          "value": 0.35,
+          "threshold": 0.35,
+          "detail": "threshold -64.9 dBFS; longest silent run ends at 0:13.11"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 46,
+        "kind": null,
+        "edits_undone": null
+      },
+      "passed": true
+    },
+    {
+      "id": 2,
+      "request": "remove the dead air",
+      "range": null,
+      "path": "rules",
+      "status": "awaiting_review",
+      "wall_sec": 7.0,
+      "edits": null,
+      "understanding": null,
+      "message": "Nothing to change: the draft already does this.",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.091s, median 0.120s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 9 / A 9",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.2",
+          "name": "No dead air (silent stretch over 1 s) remains",
+          "passed": true,
+          "value": 0.35,
+          "threshold": 1.0,
+          "detail": "threshold -64.9 dBFS; longest silent run ends at 0:13.11"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 47,
+        "kind": null,
+        "edits_undone": null
+      },
+      "passed": true
+    },
+    {
+      "id": 3,
+      "request": "remove the ums",
+      "range": null,
+      "path": "rules",
+      "status": "awaiting_review",
+      "wall_sec": 3.0,
+      "edits": null,
+      "understanding": null,
+      "message": "Nothing to change: the draft already does this.",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.091s, median 0.120s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 9 / A 9",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.3",
+          "name": "No filler remains and no other word is removed",
+          "passed": true,
+          "value": {
+            "fillers_left": 0,
+            "words_lost": 0
+          },
+          "threshold": "0 / 0",
+          "detail": "the source has 0 filler(s) the harness can hear; lost: []"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 48,
+        "kind": null,
+        "edits_undone": null
+      },
+      "passed": true
+    },
+    {
+      "id": 4,
+      "request": "make it tighter",
+      "range": null,
+      "path": "rules",
+      "status": "awaiting_review",
+      "wall_sec": 2.9,
+      "edits": null,
+      "understanding": null,
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.091s, median 0.120s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 8 / A 8",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.4",
+          "name": "The programme is shorter",
+          "passed": true,
+          "value": 60.56,
+          "threshold": "< 65.949",
+          "detail": ""
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 49,
+        "kind": null,
+        "edits_undone": null
+      },
+      "passed": true
+    },
+    {
+      "id": 5,
+      "request": "move the bit about Netflix to the start",
+      "range": null,
+      "path": "reasoning",
+      "status": "verified",
+      "wall_sec": 39.6,
+      "edits": 1,
+      "understanding": "Open with the later Netflix line, \u201cNetflix, 7.7, not even close.\u201d I\u2019m moving that line on its own. The main alternative is to move the full comparison, including the preceding YouTube 15.8% figure.",
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.032s, median 0.121s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 10 / A 10",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.5",
+          "name": "The Netflix passage ('Netflix, 7.7%\u2026') plays in the first 10 s",
+          "passed": true,
+          "value": 0.97,
+          "threshold": "<= 10 s",
+          "detail": "was at 21.56 s on the draft"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 50,
+        "kind": "agents",
+        "edits_undone": 2
+      },
+      "passed": true
+    },
+    {
+      "id": 6,
+      "request": "zoom in when I say 'not even close'",
+      "range": null,
+      "path": "reasoning",
+      "status": "verified",
+      "wall_sec": 36.4,
+      "edits": 1,
+      "understanding": "Use a brief punch-in from 22.711 to 23.590 s to emphasize \u201cnot even close.\u201d A gradual push-in was the main alternative. The punch-in is already applied. The previous check used the wrong effect name, and the edited draft reports it as qtblend.",
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.032s, median 0.121s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 11 / A 11",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.6",
+          "name": "Zoom in when 'not even close' is said",
+          "passed": true,
+          "value": 1.1201,
+          "threshold": "scale > 1.02 from 0.75 s before to 1.5 s after",
+          "detail": "phrase at 22.75-23.74 s; keyframes near it: [1.1201]"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 51,
+        "kind": "agents",
+        "edits_undone": 1
+      },
+      "passed": true
+    },
+    {
+      "id": 7,
+      "request": "add a title that says Why YouTube Won TV",
+      "range": null,
+      "path": "reasoning",
+      "status": "verified",
+      "wall_sec": 12.2,
+      "edits": 1,
+      "understanding": "Add \u201cWhy YouTube Won TV\u201d as an opening title over the presenter for the first 5.389 seconds. The main alternative is a standalone title card before the presenter appears.",
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.091s, median 0.120s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 9 / A 9",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.7",
+          "name": "A title saying 'Why YouTube Won TV' is on the timeline",
+          "passed": true,
+          "value": 1,
+          "threshold": ">= 1 with the text",
+          "detail": "1,0,0,0,1,0,0,0,1       1,0,0,0,1,0,0,0,1       1,0,0,0,1,0,"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 52,
+        "kind": "agents",
+        "edits_undone": 1
+      },
+      "passed": true
+    },
+    {
+      "id": 8,
+      "request": "end on the line about the gap",
+      "range": null,
+      "path": "reasoning",
+      "status": "needs_attention",
+      "wall_sec": 23.4,
+      "edits": 1,
+      "understanding": "End the programme immediately after \u201cThat\u2019s the gap.\u201d It is already the final spoken line, so trim the trailing beat. The alternative is to keep that beat as a short hold.",
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.078s, median 0.118s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 8 / A 8",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.8",
+          "name": "The programme ends on the line about the gap",
+          "passed": true,
+          "value": "gap.",
+          "threshold": "'gap'",
+          "detail": "on YouTube yet, that's the gap."
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 53,
+        "kind": "agents",
+        "edits_undone": 1
+      },
+      "passed": true
+    },
+    {
+      "id": 9,
+      "request": "make three vertical shorts",
+      "range": null,
+      "path": "rules",
+      "status": "awaiting_review",
+      "wall_sec": 54.3,
+      "edits": null,
+      "understanding": null,
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.091s, median 0.120s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 9 / A 9",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.9",
+          "name": "Three vertical (9:16) shorts with speech",
+          "passed": true,
+          "value": 3,
+          "threshold": ">= 3",
+          "detail": "1080x1920 17.1s 42 words; 1080x1920 16.7s 50 words; 1080x1920 12.2s 30 words"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 54,
+        "kind": null,
+        "edits_undone": null
+      },
+      "passed": true
+    },
+    {
+      "id": 10,
+      "request": "make this part punchier",
+      "range": [
+        20.0,
+        40.0
+      ],
+      "path": "reasoning",
+      "status": "needs_attention",
+      "wall_sec": 38.0,
+      "edits": 2,
+      "understanding": "I interpreted \u201cpunchier\u201d as adding visual emphasis to the Netflix comparison and the television payoff. The main alternative was tightening pauses in the dialogue. Both punch-ins are already verified. Split the preceding picture clip at the selection boundary so QC can retry the flash-shot repair on the editable side.",
+      "message": "",
+      "checks": [
+        {
+          "id": "T1.1",
+          "name": "Sequence matches the source's resolution and exact frame rate",
+          "passed": true,
+          "value": "3840x2160 @ 60000/1001",
+          "threshold": "3840x2160 @ 60000/1001",
+          "detail": ""
+        },
+        {
+          "id": "T1.3c",
+          "name": "No word clipped at a cut",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": "padding at cuts min 0.032s, median 0.121s"
+        },
+        {
+          "id": "T1.4",
+          "name": "No gaps or black frames between clips",
+          "passed": true,
+          "value": 0,
+          "threshold": 0,
+          "detail": ""
+        },
+        {
+          "id": "T1.5",
+          "name": "Audio and video clip lists are identical",
+          "passed": true,
+          "value": "V 12 / A 12",
+          "threshold": "identical",
+          "detail": ""
+        },
+        {
+          "id": "T3.10",
+          "name": "Only the selected range changes (tighter, re-cut or re-framed)",
+          "passed": true,
+          "value": {
+            "before_range_unchanged": true,
+            "after_range_unchanged": true,
+            "range_sec": [
+              20.0,
+              20.0
+            ],
+            "punch_ins_inside": [
+              20.59,
+              33.53
+            ],
+            "cuts_inside": [
+              4,
+              7
+            ]
+          },
+          "threshold": "outside identical; inside changed",
+          "detail": "selection 20.0-40.0 s on the draft"
+        }
+      ],
+      "undo_restored_exactly": true,
+      "undo": {
+        "revision": 56,
+        "kind": "agents",
+        "edits_undone": 3
+      },
+      "passed": true
+    }
+  ],
+  "passed": true
+}
