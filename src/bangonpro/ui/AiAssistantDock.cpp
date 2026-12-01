@@ -467,7 +467,12 @@ void AiAssistantDock::populateDefaultProfiles()
 {
     m_profileCombo->blockSignals(true);
     m_profileCombo->clear();
-    // Data values must be real bangonpro/show_profiles IDs (V1.2 fix: "podcast"/"gameshow" did not resolve).
+    // Data values must be real bangonpro/show_profiles IDs (V1.2 fix: "podcast"/"gameshow" did not resolve), or
+    // "auto": no profile is named and the engine chooses from the footage, as the production department does
+    // (one camera: talking head, two: interview, more: multicam). V1.8: a one-camera talking head was edited with
+    // the Podcast multicam rules because that was the first entry.
+    m_profileCombo->addItem(tr("Automatic (from the footage)"), QStringLiteral("auto"));
+    m_profileCombo->addItem(tr("YouTube talking head"), QStringLiteral("youtube_talking_head"));
     m_profileCombo->addItem(tr("Podcast multicam"), QStringLiteral("podcast_multicam"));
     m_profileCombo->addItem(tr("Gameshow multicam"), QStringLiteral("gameshow_multicam"));
     m_profileCombo->addItem(tr("Sports discussion"), QStringLiteral("sports_discussion"));

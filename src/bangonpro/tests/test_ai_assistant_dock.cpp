@@ -172,6 +172,16 @@ private Q_SLOTS:
         QCOMPARE(args.at(1).toStringList(), QStringList{QStringLiteral("op-place")});
     }
 
+    void testShowStyleDefaultsToAutomatic()
+    {
+        // V1.8 in-app test: a one-camera talking head was edited with the Podcast multicam rules because that
+        // was the panel's first style. The default now names no style ("auto"): the engine chooses from the footage.
+        AiAssistantDock dock;
+        QCOMPARE(dock.selectedProfileId(), QStringLiteral("auto"));
+        QVERIFY(dock.setSelectedProfileId(QStringLiteral("youtube_talking_head")));
+        QCOMPARE(dock.selectedProfileId(), QStringLiteral("youtube_talking_head"));
+    }
+
     void testV11StaleClarificationAndIsolatedPreview()
     {
         AiAssistantDock dock;

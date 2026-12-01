@@ -593,3 +593,22 @@ def test_transcription_markers_are_marked_as_footage_time() -> None:
     for p in params:
         keys = {k.value: v.value for k, v in zip(p.keys, p.values, strict=True) if isinstance(k, ast.Constant) and isinstance(v, ast.Constant)}
         assert keys.get("timebase") == "master", f"marker without timebase: {keys.get('category')}"
+
+
+def test_ai_panel_chooses_the_show_style_from_the_footage(tmp_path: Path) -> None:
+    """With no style named, the panel's engine chooses as the department does: one camera is a talking head.
+
+    V1.8 in-app run: the panel's first style, Podcast multicam, was used for a one-camera talking head.
+    """
+    from bangonpro.ai_engine import pipeline
+
+    assert [pipeline.automatic_profile_id(n) for n in (0, 1, 2, 3)] == ["youtube_talking_head", "youtube_talking_head", "interview_two_camera", "podcast_multicam"]
+    assert pipeline.count_video_inputs(["a.MP4", "b.mov", "mic.wav"]) == 2
+    assert pipeline.count_video_inputs({"cam_wide": "a.mp4", "mic": "b.WAV"}) == 1
+    snap = tmp_path / "timeline_state.json"
+    snap.write_text(json.dumps({"api_version": "1.0", "state": {"clips": [], "media_bin": []}}), encoding="utf-8")
+    state, _ = pipeline.run_production_pipeline(instruction="cut all the silences", inputs=None, output_dir=str(tmp_path / "out"), plan_only=True, project_state=snap)
+    assert state.profile.get("profile_id") == "youtube_talking_head"
+    named, _ = pipeline.run_production_pipeline(instruction="cut all the silences", inputs=None, output_dir=str(tmp_path / "out2"), plan_only=True,
+                                                project_state=snap, profile_ref="podcast_multicam")
+    assert named.profile.get("profile_id") == "podcast_multicam"

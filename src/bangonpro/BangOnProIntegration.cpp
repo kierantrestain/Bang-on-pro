@@ -2716,7 +2716,8 @@ void BangOnProIntegration::startProposal(const QString &instruction, const QStri
     }
 
     m_lastInputs = inputs;
-    m_lastProfile = customProfilePath.isEmpty() ? profileId : customProfilePath;
+    // "auto" names no profile: the engine chooses one from the footage (see AiAssistantDock::populateDefaultProfiles).
+    m_lastProfile = !customProfilePath.isEmpty() ? customProfilePath : (profileId == QLatin1String("auto") ? QString() : profileId);
     m_aiOutputDir = dataDir() + QStringLiteral("/runs/") + QDateTime::currentDateTimeUtc().toString(QStringLiteral("yyyyMMdd-HHmmss"));
     QDir().mkpath(m_aiOutputDir);
 

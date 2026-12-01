@@ -93,7 +93,11 @@ from bangonpro.ai_engine.department.worker import (
 )
 from bangonpro.ai_engine.marker_timebase import place_master_markers_on_edit
 from bangonpro.ai_engine.orchestrator import CancellationToken, PipelineCancelledError
-from bangonpro.ai_engine.pipeline import map_inputs_to_profile_cameras
+from bangonpro.ai_engine.pipeline import (
+    automatic_profile_id,
+    count_video_inputs,
+    map_inputs_to_profile_cameras,
+)
 from bangonpro.ai_engine.planner import (
     ingest_project_context,
     interpret_instruction,
@@ -304,9 +308,7 @@ class ProductionJob:
         )
         auto_profile = None
         if not (profile_ref or interp.intent.profile_hint or context.profile_id):
-            # "Automatic" style: one camera is a talking head, two an interview, more a multicamera studio.
-            n_cams = _count_video_inputs(inputs) or len(context.extract_existing_media_inputs() or {})
-            auto_profile = "youtube_talking_head" if n_cams <= 1 else ("interview_two_camera" if n_cams == 2 else "podcast_multicam")
+            auto_profile = automatic_profile_id(count_video_inputs(inputs) or len(context.extract_existing_media_inputs() or {}))
         profile = load_show_profile(profile_ref or interp.intent.profile_hint or context.profile_id or auto_profile or "podcast_multicam", custom_dirs=user_profile_dirs())
         cams: dict[str, str] = {}
         if inputs:
@@ -1725,11 +1727,3 @@ def _interrupted_help() -> dict[str, Any]:
     }
 
 
-_AUDIO_SUFFIXES = (".wav", ".mp3", ".flac", ".aac", ".m4a")
-
-
-def _count_video_inputs(inputs: list[str | Path] | dict[str, str | Path] | None) -> int:
-    if not inputs:
-        return 0
-    paths = list(inputs.values()) if isinstance(inputs, dict) else [str(i).split("=", 1)[-1] for i in inputs]
-    return sum(1 for p in paths if Path(str(p)).suffix.lower() not in _AUDIO_SUFFIXES)

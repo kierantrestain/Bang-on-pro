@@ -58,16 +58,16 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
 |---|---|---|
 | 1 | 25 fps / 1080p profiles; cuts written unconverted into a 59.94 project | **Fixed (Python, verified on FX3)**: sequences take the source's exact rational rate and size (`ProjectAnalysisState.conform_sequence_to_source`, called by Media Ingest, Ingest/Sync and the Rough Cut). **Fixed (C++, CI to verify)**: the live bridge converts stated frame ranges to the project's exact rate with timeline contiguity kept (`KdenliveTimelineBridge::toProjectTimebase`) and reports `60000/1001` and the real frame size instead of `60/1` and 1920x1080. |
 | 2 | Silence left in; empty cuts; A/V lists differ; micro-clips | **Fixed for T1**: "cut all the silences" switches the pause policy to remove (0.1 s padding); head and tail trimmed to the first/last word's measured sound; pauses found between acoustically refined word edges; consecutive same-camera shots with nothing removed are one clip. QC now flags `EMPTY_EDIT_POINT`, `ACCIDENTAL_GAP`, dead air and multi-point `AV_DESYNC` on the emitted timeline. Edit-layer replays that split picture from sound (the 14 vs 12 clip draft) are not yet prevented at the tool level (Phase 2: linked edits). |
-| 3 | Accept & apply fails on `export_sequence`; rollback fails | **Partly fixed**: export steps are removed from approved batches (exporting stays the editor's action). Rollback robustness still to do. |
+| 3 | Accept & apply fails on `export_sequence`; rollback fails | **Fixed and verified in the app** (`8064754fe`: 57/57 steps applied, Undo exact): export steps are left out of the approved selection; a rollback undoes every step even when one fails. Still to do: the forced mid-batch failure test from T4. |
 | 4 | QC passes broken edits | **Fixed (Python)**: QC always runs when there is footage; new timeline checks (dead air, opening dead air, accidental gaps, empty edit points, A/V sync sampled per shot, frame rate vs source, planned vs actual length, caption drift, dialogue loudness via EBU R128); any critical defect sets the job to `completed_with_errors`, which the app shows as "Editing finished with problems", with the defects listed (`qc_blocked`). |
 | 5 | Revisions limited to 8 fixed phrasings | Open (Phase 2) |
 | 6 | Brief chopped up / declined | Open (Phase 2) |
 | 7 | AI status contradictory; runs anyway | Open (Phase 2) |
 | 8 | Missing editing tools | Open (Phases 3–6) |
 | 9 | Two AI panels | Open (Phase 8) |
-| 10 | Wrong profile picked | Open (Phase 8) |
+| 10 | Wrong profile picked | **Fixed for the AI panel (CI and in-app to verify)**: its default is now "Automatic (from the footage)", the department's rule shared in `pipeline.automatic_profile_id` (one camera: YouTube talking head, two: interview, more: podcast multicam); "YouTube talking head" is listed. The project *format* (size and rate) is switched by the bridge (in-app verified on `8064754fe`). |
 | 11 | Jargon / raw markdown / cut-off text | Open (Phase 8) |
-| 12 | Wrong target sequence; stale progress | Open (Phase 8) |
+| 12 | Wrong target sequence; stale progress | **Target sequence fixed and verified in the app** (`8064754fe`): an agent's cut on an empty project fills the current sequence instead of opening an empty "AI Sequence". Stale progress: open (Phase 8). |
 
 ## QC policy decisions (review these)
 

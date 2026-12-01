@@ -105,6 +105,22 @@ def map_inputs_to_profile_cameras(
     return mapped
 
 
+_AUDIO_SUFFIXES = (".wav", ".mp3", ".flac", ".aac", ".m4a")
+
+
+def count_video_inputs(inputs: list[str | Path] | dict[str, str | Path] | None) -> int:
+    """How many of the inputs are cameras (anything that is not an audio-only file)."""
+    if not inputs:
+        return 0
+    paths = list(inputs.values()) if isinstance(inputs, dict) else [str(i).split("=", 1)[-1] for i in inputs]
+    return sum(1 for p in paths if Path(str(p)).suffix.lower() not in _AUDIO_SUFFIXES)
+
+
+def automatic_profile_id(n_cams: int) -> str:
+    """The "Automatic" show style: one camera is a talking head, two an interview, more a multicamera studio."""
+    return "youtube_talking_head" if n_cams <= 1 else ("interview_two_camera" if n_cams == 2 else "podcast_multicam")
+
+
 def run_production_pipeline(
     *,
     inputs: dict[str, str | Path] | list[str | Path] | None = None,
@@ -150,11 +166,13 @@ def run_production_pipeline(
     )
     intent = interpretation.intent
 
+    # No style named anywhere: the same "Automatic" choice as the production department (V1.8: the AI panel
+    # used Podcast multicam for a one-camera talking head).
     chosen_profile_ref = (
         profile_ref
         or intent.profile_hint
         or context.profile_id
-        or "podcast_multicam"
+        or automatic_profile_id(count_video_inputs(inputs) or len(context.extract_existing_media_inputs() or {}))
     )
     profile = load_show_profile(chosen_profile_ref)
 
