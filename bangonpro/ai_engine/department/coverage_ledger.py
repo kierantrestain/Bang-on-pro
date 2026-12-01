@@ -20,6 +20,8 @@ import re
 from collections.abc import Callable
 from typing import Any
 
+from bangonpro.ai_engine.department.brief_coverage import _VERBS
+
 # Capability keys and the words that ask for them. A sentence may ask for several; it is done only when all are.
 CAPABILITIES: list[tuple[str, str]] = [
     ("title_card", r"\btitle(?:\s+card)?\b|opening title"),
@@ -28,8 +30,8 @@ CAPABILITIES: list[tuple[str, str]] = [
     ("diagrams", r"\bdiagrams?\b|numbered steps"),
     ("motion_graphics", r"\bmotion graphics\b"),
     ("captions", r"\bcaptions?\b|\bsubtitles?\b"),
-    ("punch_ins", r"\bpunch[- ]?ins?\b|vary framing"),
-    ("dead_air", r"\bdead air\b|long pauses|tight pacing"),
+    ("punch_ins", r"\bpunch[- ]?ins?\b|vary framing|\bzooms?\b"),
+    ("dead_air", r"\bdead air\b|long pauses|tight pacing|tighten (?:the |up the )?(?:pauses|pacing|gaps)"),
     ("natural_pauses", r"natural pauses|let strong moments breathe"),
     ("setup", r"\bremove setup\b|\bsetup\b"),
     ("false_starts", r"false starts?|unnecessary repetition|\bretakes?\b"),
@@ -46,6 +48,7 @@ CAPABILITIES: list[tuple[str, str]] = [
     ("graphics_clear", r"clear of my face|overlapping graphics"),
 ]
 _HEADING = re.compile(r"^[^a-z]*[A-Z]{3,}[^a-z]*$")
+_JOIN = re.compile(r"\s+(?:and then|then)\s+|,?\s+and\s+(?=(?:" + _VERBS + r")\b)", re.IGNORECASE)
 _ENUMERATOR = re.compile(r"(?m)(?:^|\s)\d{1,2}[.)](?=\s)")  # "1. Sets 2. Multiple cameras": list numbering, not a fact
 _GRAPHIC_PREFIX = re.compile(r"^(title|topic|lower third|callout|stat|diagram|steps|list|quote|section)[^:]*:", re.IGNORECASE)
 
@@ -61,10 +64,13 @@ def instructions(brief: str) -> tuple[list[str], list[str]]:
         if _HEADING.match(line):
             heads.append(line)
             continue
-        for s in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line):
-            s = s.strip()
-            if len(re.findall(r"[A-Za-z']+", s)) >= 2:
-                items.append(s)
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line):
+            # "Tighten the pauses and add zooms on every punchline" is two instructions; commas inside one
+            # instruction ("clean bold typography, white text and one accent colour") are not split.
+            for s in _JOIN.split(sentence):
+                s = s.strip(" ,;")
+                if len(re.findall(r"[A-Za-z']+", s)) >= 2:
+                    items.append(s)
     return items, heads
 
 
@@ -274,11 +280,23 @@ def verify(brief: str, compiled: Any, doc: dict[str, Any], st: Any) -> list[dict
 
 
 def apply_ledger(coverage: dict[str, Any], ledger: list[dict[str, Any]]) -> dict[str, Any]:
-    """Coverage as the app shows it, from the verified ledger: only verified rows are ``handled``."""
+    """Coverage as the app shows it, from the verified ledger: only verified rows are ``handled``.
+
+    A row not done keeps the interpreter's own explanation (why it was not applied: no rule, no subscription...),
+    followed by what the timeline shows.
+    """
     out = dict(coverage or {})
+    earlier = [c for c in (coverage or {}).get("not_handled", []) if isinstance(c, dict) and c.get("reason")]
+
+    def why(row: dict[str, Any]) -> str:
+        low = row["text"].lower()
+        prior = next((c["reason"] for c in earlier if c["text"].strip().lower() in low or low in c["text"].strip().lower()), "")
+        own = row.get("reason", "")
+        return f"{prior} ({own})" if prior and own else (prior or own)
+
     out["ledger"] = ledger
     out["handled"] = [r["text"] for r in ledger if r["status"] == "done"]
-    out["not_handled"] = [{"text": r["text"], "reason": r.get("reason", ""), "status": r["status"]} for r in ledger if r["status"] != "done"]
+    out["not_handled"] = [{"text": r["text"], "reason": why(r), "status": r["status"]} for r in ledger if r["status"] != "done"]
     out["verified_on_timeline"] = True
     return out
 
