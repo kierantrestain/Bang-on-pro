@@ -574,6 +574,12 @@ def main(argv: list[str] | None = None) -> int:
         t0 = time.perf_counter()
         rec = job.revise("Tighten the opening but keep the natural conversation")
         rev_sec = round(time.perf_counter() - t0, 2)
+    # read the revision's outcome now: undo below restores the job document from before the revision
+    failed_rev = {aid: f"{r.get('status')}: {str(r.get('error') or '')[:160]}" for aid, r in job.doc["agents"].items()
+                  if r.get("active", True) and r.get("status") not in ("completed", "skipped", None)}
+    qc_blocked_rev = job.doc.get("qc_blocked")
+    job_error_rev = job.doc.get("error")
+    review_rev = {aid: (r.get("review_items") or [])[:3] for aid, r in job.doc["agents"].items() if r.get("review_items")} if rec.get("status") != "draft_ready" else {}
     shots_rev = shot_rows(job)
     rng = (rec.get("plan") or {}).get("range_sec") or [0.0, 90.0]
     outside_same = _outside(shots_rev, *rng) == _outside(shots, *rng)
@@ -589,15 +595,16 @@ def main(argv: list[str] | None = None) -> int:
                           "undo_status": undo.get("status") if isinstance(undo, dict) else None, "undo_restored_exactly": restored,
                           "editorial_after_undo_fixes": ev_rev["corrective_fixes_needed"] if ev_rev else None}
     # Agents that failed or were blocked during the revision: completed_with_errors without a QC block means one of these.
-    failed_rev = {aid: f"{r.get('status')}: {str(r.get('error') or '')[:160]}" for aid, r in job.doc["agents"].items()
-                  if r.get("active", True) and r.get("status") not in ("completed", "skipped", None)}
     result["revision"]["failed_agents"] = failed_rev
+    result["revision"]["qc_blocked"] = qc_blocked_rev
+    result["revision"]["review_items"] = review_rev
     if rec.get("status") != "draft_ready" or not outside_same:
-        blocked_rev = (job.doc.get("qc_blocked") or {}).get("codes") if rec.get("status") == "completed_with_errors" else None
+        blocked_rev = (qc_blocked_rev or {}).get("codes") if rec.get("status") == "completed_with_errors" else None
         failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}" + (f" (QC blocked: {blocked_rev})" if blocked_rev else "")
                         + (f" (agents not completed: {failed_rev})" if failed_rev else "")
-                        + (f" (job error: {str(job.doc.get('error'))[:200]})" if job.doc.get("error") else "")
-                        + (f" (qc_blocked: {job.doc.get('qc_blocked')})" if job.doc.get("qc_blocked") and not blocked_rev else ""))
+                        + (f" (job error: {str(job_error_rev)[:200]})" if job_error_rev else "")
+                        + (f" (qc_blocked: {qc_blocked_rev})" if qc_blocked_rev and not blocked_rev else "")
+                        + (f" (review: {review_rev})" if not failed_rev and not qc_blocked_rev else ""))
     if sync_rev["missing_or_misplaced"] or sync_rev["unexpected_flashes"] or sync_rev["max_av_offset_ms"] > AV_TOLERANCE_MS:
         failures.append(f"post-revision export A/V sync failed: { {k: v for k, v in sync_rev.items() if k != 'detail'} }")
     if not restored:
