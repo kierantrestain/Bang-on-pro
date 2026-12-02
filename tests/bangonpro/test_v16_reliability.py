@@ -132,6 +132,23 @@ def test_clean_run_reports_eight_stages_reasoning_and_the_single_camera_profile(
     assert "worker_pid" in d and not worker_alive(env["jobs"] / "clean")
 
 
+@needs_media
+def test_a_copied_job_writes_into_its_own_folder(env: dict[str, Path], tmp_path: Path) -> None:
+    """V1.8: a checkpoint's state remembered the folder it was written in, so a job that was moved or copied wrote its
+    revisions into the folder it came from."""
+    import shutil
+
+    from bangonpro.ai_engine.department.jobs import ProductionJob
+
+    src = env["jobs"] / "clean"
+    if not (src / "job.json").is_file():
+        _cli(env["base"], *_run_args(env, "clean"))
+    dst = tmp_path / "moved" / "clean"
+    shutil.copytree(src, dst)
+    job = ProductionJob(dst)
+    assert job._latest_state().output_dir == str(dst.resolve() / "draft")
+
+
 # ---------------------------------------------------------------------------------- the reported freeze
 @needs_media
 def test_a_dead_workers_running_state_is_reconciled_never_shown_as_live(env: dict[str, Path]) -> None:

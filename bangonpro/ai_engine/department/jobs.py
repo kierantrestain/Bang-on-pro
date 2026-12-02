@@ -523,13 +523,20 @@ class ProductionJob:
                 best = p
         if best is None:
             raise FileNotFoundError(f"No checkpoint found before agent '{agent_id}'")
-        return deserialize_state(json.loads(best.read_text(encoding="utf-8"))["state"])
+        return self._state_from(best)
+
+    def _state_from(self, checkpoint: Path) -> ProjectAnalysisState:
+        """A checkpoint's state, writing into this job's own draft folder (V1.8: a job folder that was moved or
+        copied kept writing its revisions into the folder it came from)."""
+        st = deserialize_state(json.loads(checkpoint.read_text(encoding="utf-8"))["state"])
+        st.output_dir = str(self.draft_dir)
+        return st
 
     def _latest_state(self) -> ProjectAnalysisState:
         files = self._valid_checkpoints()
         if not files:
             raise FileNotFoundError("Job has no checkpoints")
-        return deserialize_state(json.loads(files[-1][1].read_text(encoding="utf-8"))["state"])
+        return self._state_from(files[-1][1])
 
     def _discard_checkpoints_from(self, idx: int) -> None:
         """Delete checkpoints of agents at or after ``idx``: they no longer describe the draft."""
