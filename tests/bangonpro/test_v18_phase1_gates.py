@@ -134,6 +134,36 @@ def test_t5_qc_catches_every_seeded_fault_with_a_timecode(tmp_path: Path) -> Non
         assert all(isinstance(d["start"], float) and d["end"] >= d["start"] for d in by_code[code]), code
 
 
+def test_a_revision_is_not_blamed_for_pauses_it_was_told_to_keep(tmp_path: Path) -> None:
+    """macOS CI: "tighten the opening" kept the rest of the edit as it was, and QC blocked three 1.2 s pauses there
+    by judging them against the tightened plan. Outside the revised range (or inside a lock) a pause is the previous
+    edit's; inside the range dead air is still an error."""
+    media = tmp_path / "seeded.mp4"
+    _make_media(media)  # 2 s of silence at 8-10 s
+    st = _state(tmp_path, media)
+    b = TimelineCommandBuilder(project_id="p", sequence_id="seq", expected_revision=0, agent_id="rough_cut", agent_role="rough_cut", transaction_label="kept",
+                               requires_approval=False, fps_num=FPS[0], fps_den=FPS[1])
+    b.add_operation("create_sequence", params={"profile_id": "youtube_talking_head", "display_name": "rev", "width": 640, "height": 360, "fps_num": FPS[0], "fps_den": FPS[1]})
+    for tid, kind in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("create_track", track_id=tid, params={"track_type": kind, "name": tid})
+    for tid, stream in (("V1", "video"), ("A1", "audio")):
+        b.add_operation("place_clip", media_ref="media_cam", clip_id=f"a_{tid}", track_id=tid, in_frame=0, out_frame=_f(12.0) - 1, timeline_start=0, params={"stream": stream})
+    compiled = compile_command_batches([b.build()])
+    prev = [{"start": 0.0, "end": 12.0, "camera_id": "cam"}]
+
+    def dead_air(scope: dict) -> tuple[list, list]:
+        st.metadata["revision_scope"] = scope
+        ds = check_draft(DraftView(st, compiled))
+        return [d for d in ds if d["code"] == "RESIDUAL_DEAD_AIR" and d["severity"] == "error"], [d for d in ds if d["code"] == "DELIBERATE_PAUSE"]
+
+    errors, kept = dead_air({"range": [0.0, 5.0], "locks": [], "previous_spans": prev})  # the opening was revised; 8-10 s was kept
+    assert not errors and any("before this revision" in d["message"] for d in kept)
+    errors, _ = dead_air({"range": None, "locks": [[7.0, 11.0]], "previous_spans": prev})  # locked by the editor
+    assert not errors
+    errors, _ = dead_air({"range": [6.0, 11.0], "locks": [], "previous_spans": prev})  # inside the revised range it is still dead air
+    assert errors and 1.8 <= errors[0]["end"] - errors[0]["start"] <= 2.3
+
+
 @pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is required to build the seeded media")
 def test_t5_clean_timeline_passes_and_empty_edit_point_is_caught(tmp_path: Path) -> None:
     media = tmp_path / "clean.mp4"

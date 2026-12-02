@@ -636,10 +636,25 @@ def _dead_air_defects(v: DraftView, removing_silence: bool) -> list[dict[str, An
     rd = v.st.metadata.get("rough_cut_decisions") or {}
     kept_pauses = [p for p in (rd.get("pauses") or []) if p.get("protected") or (rd.get("rules") or {}).get("pause_policy") == "compress"]
 
+    # V1.8: a revision keeps the previous edit outside its range and inside locks; a pause there is the previous
+    # edit's (which QC passed then), not something this revision left (macOS CI: three 1.2 s pauses after
+    # "tighten the opening" were judged against the tightened plan they were never part of)
+    scope = v.st.metadata.get("revision_scope") or {}
+
+    def kept_from_previous(m: float) -> bool:
+        if not scope.get("previous_spans"):
+            return False
+        rng = scope.get("range")
+        outside = rng is not None and not (float(rng[0]) <= m <= float(rng[1]))
+        locked = any(float(a) <= m <= float(b) for a, b in (scope.get("locks") or []))
+        return outside or locked
+
     def deliberate(t0: float, t1: float, dur: float) -> dict[str, Any] | None:
+        m = v.audio_master_at(int(round((t0 + t1) / 2 * v.fps)))
+        if m is not None and kept_from_previous(m):
+            return {"kind": "previous_edit", "protected": True}
         if not kept_pauses:
             return None
-        m = v.audio_master_at(int(round((t0 + t1) / 2 * v.fps)))
         if m is None:
             return None
         for p in kept_pauses:
@@ -653,6 +668,10 @@ def _dead_air_defects(v: DraftView, removing_silence: bool) -> list[dict[str, An
         if a != 0 and dur > SILENCE_ERROR_SEC:
             kept_on_purpose = deliberate(t0, t1, dur)
             if kept_on_purpose is not None:
+                if kept_on_purpose.get("kind") == "previous_edit":
+                    out.append(_defect("DELIBERATE_PAUSE", "info", "rough_cut", 0.9, round(t0, 3), round(t1, 3),
+                                       f"{dur:.2f}s pause kept from the edit before this revision (outside the revised range or locked)", "revision scope + dialogue energy"))
+                    continue
                 why = "protected" if kept_on_purpose.get("protected") else f"compressed to {float(kept_on_purpose.get('kept_sec', 0)):.2f}s"
                 out.append(_defect("DELIBERATE_PAUSE", "info", "rough_cut", 0.9, round(t0, 3), round(t1, 3),
                                    f"{dur:.2f}s pause kept on purpose ({str(kept_on_purpose.get('kind', 'pause')).replace('_', ' ')}, {why})", "pacing plan + dialogue energy"))
