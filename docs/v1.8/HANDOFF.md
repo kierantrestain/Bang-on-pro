@@ -123,22 +123,14 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
 - **T4 forced failure.** A forced failure halfway through a batch must leave no partial changes (TimelineCommandEngine
   transactions).
 
-### 5.4 Phases 3–5: the skill library (not started)
+### 5.4 Phases 3–5: the skill library (**DONE**)
 
-- Research the owner's listed repositories plus alternatives for licences (GPL compatibility), quality and security:
-  - FireRed-OpenStoryline;
-  - social-media-skills/video-editing-skill;
-  - kmilo93sd/agent-video-editor;
-  - vidmoat/skills;
-  - Donieaf1/ffmpeg-skill;
-  - remotion-dev/skills;
-  - EditAtlas/skills;
-  - askeditor/ai-video-editing-skills;
-  - jdjf39/video-creator-skills;
-  - Melvynx/video-agent-skills.
-- Build 50–60 validated skills across the 14 agents. Each needs applicability, inputs, decision logic, tools, constraints,
-  validation and provenance.
-- Extend `department/skills.py` beyond its four compound tools, with contextual retrieval instead of exact matching.
+- Audited all 10 listed repositories + open-source alternatives for GPL-3.0 compatibility, security and quality in
+  `docs/v1.8/SKILL_LIBRARY_RESEARCH.md` (`remotion-dev/skills` excluded for missing licence; untrusted scripts & promotional skills excluded).
+- Built **56 validated declarative skills** across all 14 production agents (4 per agent) in
+  `bangonpro/ai_engine/department/skill_library.py` (applicability, inputs, decision logic, tools, constraints, validation, GPL-3.0 provenance).
+- Extended `department/skills.py` from 4 to 10 compound tools (`SKILL_TOOLS`), added applicability-filtered contextual retrieval
+  (`retrieve_skills`), wired contextual skill hints into the Director (`mcp/execution.py`), and verified with `tests/bangonpro/test_v18_skill_library.py` (14 passed) + `test_v15_intelligence.py` (10 passed).
 
 ### 5.5 Known product issues to fix
 

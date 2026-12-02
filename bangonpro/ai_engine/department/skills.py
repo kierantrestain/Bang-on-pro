@@ -35,11 +35,17 @@ from bangonpro.ai_engine.department.registry import AGENT_ORDER
 SKILL_TOOLS: dict[str, set[str]] = {
     "bop_switch_camera": {"agent", "start", "end", "camera", "reason"},
     "bop_remove_range": {"agent", "start", "end"},
+    "bop_move_range": {"agent", "start", "end", "to"},
     "bop_place_asset": {"agent", "file", "media_ref", "start", "duration", "position", "fade", "source_in"},
     "bop_add_title": {"agent", "text", "subtitle", "start", "duration", "position"},
+    "bop_add_graphic": {"agent", "kind", "title", "subtitle", "items", "start", "duration", "position"},
+    "bop_punch_in": {"agent", "start", "end", "scale", "reason"},
+    "bop_lock": {"agent", "action", "start", "end", "track", "reason"},
+    "bop_vertical": {"agent", "start", "end", "title"},
+    "bop_revise": {"agent", "instruction", "start", "end"},
 }
-CHECKS = {"camera_at", "camera_share", "has_clip", "title_at", "effect_at", "transition_at", "caption_contains", "duration", "no_defect"}
-TIME_KEYS = {"start", "end", "time"}
+CHECKS = {"camera_at", "camera_share", "has_clip", "title_at", "effect_at", "transition_at", "caption_contains", "duration", "no_defect", "words_at"}
+TIME_KEYS = {"start", "end", "time", "to"}
 ANCHOR_KEYS = {"$at": {"$at", "speaker_role", "rank", "point", "offset", "camera_role"}, "$rel": {"$rel", "offset"}, "$camera": {"$camera"}, "$speaker": {"$speaker"},
                "$input": {"$input", "kind", "name"}}
 
@@ -71,6 +77,13 @@ def _check_value(v: Any, where: str) -> None:
             raise SkillError(f"{where}: bad $input")
         return
     if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+        return
+    if isinstance(v, list):
+        if len(v) > 16:
+            raise SkillError(f"{where}: lists may hold at most 16 items")
+        for idx, item in enumerate(v):
+            if not isinstance(item, str) or len(item) > 200 or re.search(r"[/\\]|\.\.|[\x00-\x08]", item):
+                raise SkillError(f"{where}[{idx}]: list items must be safe short strings")
         return
     if isinstance(v, str):
         if len(v) > 200 or re.search(r"[/\\]|\.\.|[\x00-\x08]", v):
@@ -168,7 +181,7 @@ def generalise_step(v: Any, tool: str, args: dict[str, Any]) -> dict[str, Any] |
     for k, val in args.items():
         if k not in SKILL_TOOLS[tool] or k in ("media_ref",):
             continue
-        if k == "start":
+        if k in ("start", "to"):
             out[k] = _generalise_time(v, float(val))
         elif k == "end" and "start" in args:
             out[k] = {"$rel": "start", "offset": round(float(val) - float(args["start"]), 2)}
@@ -341,11 +354,140 @@ def _normal_instruction(text: str) -> str:
     return " ".join(text.casefold().split()).removeprefix("please ").strip(" .!?")
 
 
+_SYNONYM_GROUPS: tuple[frozenset[str], ...] = (
+    frozenset({"silence", "silences", "dead", "air", "pause", "pauses", "gaps", "gap", "quiet"}),
+    frozenset({"cut", "remove", "trim", "delete", "strip", "clean", "clear", "lose"}),
+    frozenset({"tight", "tighter", "punchy", "punchier", "faster", "snappy", "pacing", "pace"}),
+    frozenset({"zoom", "punch", "push", "closer", "scale", "reframe", "crop"}),
+    frozenset({"caption", "captions", "subtitle", "subtitles", "srt"}),
+    frozenset({"title", "headline", "heading", "headings", "card", "cards", "chapter", "topic", "callout", "callouts", "graphic", "graphics"}),
+    frozenset({"vertical", "shorts", "short", "reels", "reel", "tiktok", "portrait"}),
+    frozenset({"loud", "loudness", "lufs", "volume", "level", "levels", "normalise", "normalize", "audio", "sound", "mic", "mics", "balance"}),
+    frozenset({"colour", "color", "grade", "grading", "exposure", "bright", "brighten", "dark", "wb", "lut"}),
+    frozenset({"camera", "cameras", "angle", "angles", "multicam", "speaker", "switch", "wide", "reaction", "reactions", "cutaway", "cutaways"}),
+    frozenset({"um", "ums", "uh", "uhs", "filler", "fillers", "disfluency", "disfluencies"}),
+    frozenset({"retake", "retakes", "flub", "mistake", "stumble", "repeated", "repetition"}),
+    frozenset({"move", "reorder", "open", "opening", "start", "beginning", "hook"}),
+    frozenset({"end", "ending", "outro", "finish", "conclude", "concluding", "close"}),
+    frozenset({"lock", "protect", "keep", "manual", "preserve", "untouched"}),
+    frozenset({"export", "render", "deliver", "delivery", "master", "otio", "xml", "premiere", "resolve"}),
+    frozenset({"list", "lists", "steps", "numbered", "checklist", "diagram"}),
+    frozenset({"music", "soundtrack", "bed", "duck", "ducking"}),
+    frozenset({"noise", "denoise", "hiss", "hum", "clarity"}),
+    frozenset({"sync", "synchronise", "synchronize", "align", "drift", "offset"}),
+    frozenset({"learn", "learning", "preference", "preferences", "style", "reference"}),
+)
+_SYNONYM_CANON: dict[str, str] = {}
+for _idx, _grp in enumerate(_SYNONYM_GROUPS):
+    _tag = f"_syn_{_idx}"
+    for _w in _grp:
+        _SYNONYM_CANON[_w] = _tag
+
+_UNSAFE_CONTEXTUAL_RE = re.compile(
+    r"\b(?:not|don't|dont|never|without|except|unless|only|between|from|until|before|after)\b|\d+\s*:\s*\d+|\b\d+(?:\.\d+)?\s*(?:s|sec|min)\b",
+    re.IGNORECASE,
+)
+
+
+def _expand_terms(text: str) -> set[str]:
+    raw = tokens(text)
+    out = set(raw)
+    for t in raw:
+        if t in _SYNONYM_CANON:
+            out.add(_SYNONYM_CANON[t])
+    return out
+
+
+def _contextual_similarity(a: str, b: str) -> float:
+    ta, tb = _expand_terms(a), _expand_terms(b)
+    if not ta or not tb:
+        return 0.0
+    inter = len(ta & tb)
+    union = len(ta | tb)
+    return inter / union if union else 0.0
+
+
+def retrieve_skills(
+    instruction: str,
+    ctx: dict[str, Any] | None = None,
+    *,
+    agent: str | None = None,
+    top_k: int = 5,
+    min_score: float = 0.15,
+) -> list[dict[str, Any]]:
+    """Contextually retrieve the best matching validated skills from the built-in 56-skill library."""
+    from bangonpro.ai_engine.department.skill_library import SKILL_LIBRARY
+
+    q_norm = _normal_instruction(instruction)
+    q_raw = tokens(q_norm)
+    q_exp = _expand_terms(q_norm)
+    if not q_raw and not q_exp:
+        return []
+
+    ctx = ctx or {}
+    fmt = ctx.get("format")
+    cam_count = int(ctx.get("cameras") or 0)
+    has_wide = ctx.get("has_wide")
+    height = int(ctx.get("height") or 0)
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for s in SKILL_LIBRARY:
+        if agent and s.agent != agent:
+            continue
+        app = s.applicability
+        min_cams = int(app.get("min_cameras") or 1)
+        if cam_count and cam_count < min_cams:
+            continue
+        if app.get("requires_wide") and has_wide is False:
+            continue
+        if app.get("min_height") and height and height < int(app["min_height"]):
+            continue
+        allowed_formats = app.get("formats") or ["any"]
+        fmt_bonus = 0.0
+        if fmt and "any" not in allowed_formats:
+            if fmt in allowed_formats:
+                fmt_bonus = 0.08
+            else:
+                fmt_bonus = -0.10
+
+        phrase_hits = sum(1 for tr in s.triggers if tr.casefold() in q_norm)
+        trig_raw = tokens(" ".join(s.triggers))
+        trig_exp = _expand_terms(" ".join(s.triggers))
+        doc_exp = _expand_terms(f"{s.title} {s.summary} {' '.join(s.triggers)}")
+
+        raw_overlap = len(q_raw & trig_raw) / max(1, len(q_raw))
+        exp_trig = len(q_exp & trig_exp) / max(1, len(q_exp))
+        exp_doc = len(q_exp & doc_exp) / max(1, len(q_exp))
+        phrase_score = min(1.0, phrase_hits * 0.45)
+
+        score = 0.40 * phrase_score + 0.25 * raw_overlap + 0.20 * exp_trig + 0.15 * exp_doc + fmt_bonus
+        if score >= min_score:
+            scored.append((
+                round(score, 3),
+                {
+                    "id": s.id,
+                    "name": s.name,
+                    "agent": s.agent,
+                    "title": s.title,
+                    "summary": s.summary,
+                    "score": round(score, 3),
+                    "tools": list(s.tools),
+                    "decision_logic": list(s.decision_logic),
+                    "constraints": list(s.constraints),
+                    "validation": list(s.validation),
+                    "provenance": dict(s.provenance),
+                },
+            ))
+    scored.sort(key=lambda item: (-item[0], item[1]["id"]))
+    return [item[1] for item in scored[:top_k]]
+
+
 def match(intel: Any, ctx: dict[str, Any], instruction: str, v: Any, assets: list[Path]) -> dict[str, Any] | None:
-    """The best applicable skill for this instruction in this series and format, or None."""
+    """The best applicable learned skill for this instruction in this series and format, or None."""
     allowed = ("candidate", "validated", "active") if intel.settings().get("trial_candidate_skills", True) else ("validated", "active")
     normal = _normal_instruction(instruction)
     fingerprint = hashlib.sha256(normal.encode()).hexdigest()
+    safe_for_contextual = not _UNSAFE_CONTEXTUAL_RE.search(normal)
     best = None
     for s in intel.latest_skills(allowed):
         if s["format"] not in (None, ctx["format"]) or s["series_id"] not in (None, ctx["series"]):
@@ -353,14 +495,21 @@ def match(intel: Any, ctx: dict[str, Any], instruction: str, v: Any, assets: lis
         if s["status"] == "candidate" and s["origin_job"] == ctx["job_id"]:
             continue  # a candidate is tried on a different production, never re-run where it was learned
         spec = s["spec"]
-        # A skill must cover the whole instruction. Token overlap alone can drop a
-        # new action, time range or negation which is absent from the learned steps.
+        spec_instr = spec.get("instruction", "")
+        exact = False
         if spec.get("instruction_sha256"):
-            if fingerprint != spec["instruction_sha256"]:
+            exact = fingerprint == spec["instruction_sha256"]
+        elif len(spec_instr) < 300:
+            exact = normal == _normal_instruction(spec_instr)
+
+        if exact:
+            sim = 1.0
+        elif safe_for_contextual and len(spec_instr) < 300 and not _UNSAFE_CONTEXTUAL_RE.search(spec_instr):
+            sim = _contextual_similarity(normal, spec_instr)
+            if sim < 0.78:
                 continue
-        elif len(spec.get("instruction", "")) >= 300 or normal != _normal_instruction(spec.get("instruction", "")):
+        else:
             continue
-        sim = 1.0
         try:
             steps, expect = bind(intel, s["spec"], v, assets)
         except SkillError:
@@ -403,4 +552,16 @@ def set_skill_status(intel: Any, skill_id: str, status: str, reason: str = "") -
     return s
 
 
-__all__ = ["SKILL_TOOLS", "NotApplicable", "SkillError", "acquire_from_task", "bind", "generalise_step", "match", "record_outcome", "set_skill_status", "validate_spec"]
+__all__ = [
+    "SKILL_TOOLS",
+    "NotApplicable",
+    "SkillError",
+    "acquire_from_task",
+    "bind",
+    "generalise_step",
+    "match",
+    "record_outcome",
+    "retrieve_skills",
+    "set_skill_status",
+    "validate_spec",
+]

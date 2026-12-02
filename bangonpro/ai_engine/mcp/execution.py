@@ -161,19 +161,49 @@ def context_pack(bt: Any, agents: list[str], *, max_rows: int = 60, text: str = 
 
 
 def _knowledge(bt: Any, agents: list[str], text: str) -> dict[str, Any]:
-    """Learning Agent: verified lessons and active strategies for these agents (data, not instructions)."""
+    """Learning Agent: verified lessons, active strategies, and matching validated library skills."""
+    out: dict[str, Any] = {}
+    if text:
+        try:
+            from bangonpro.ai_engine.department.skills import retrieve_skills
+
+            v = bt.ws.view()
+            sctx = {
+                "format": getattr(bt.ws.job, "profile_id", None),
+                "cameras": len(v.media_of_cam),
+                "has_wide": "wide" in set(v.role_of_cam.values()),
+            }
+            lib_hits = retrieve_skills(text, sctx, top_k=3)
+            if lib_hits:
+                out["skills"] = [
+                    {
+                        "id": h["id"],
+                        "agent": h["agent"],
+                        "title": h["title"],
+                        "tools": h["tools"],
+                        "decision_logic": h["decision_logic"][:2],
+                        "constraints": h["constraints"][:2],
+                    }
+                    for h in lib_hits
+                ]
+        except Exception:  # noqa: BLE001, S110 - skill hints are advisory
+            out.pop("skills", None)
     try:
         from bangonpro.ai_engine.department import strategies as strat
         from bangonpro.ai_engine.department.intelligence import Intelligence, job_context
 
         intel = Intelligence.for_job(bt.ws.job)
         if not intel.enabled:
-            return {}
+            return out
         lessons = intel.retrieve(job_context(bt.ws.job), agents, text=text, budget_chars=LESSON_BUDGET_CHARS)
         st = {a: p for a in agents if (p := strat.active_params(intel, a)[1])}
-        return {k: val for k, val in (("lessons", lessons), ("strategies", st)) if val}
+        if lessons:
+            out["lessons"] = lessons
+        if st:
+            out["strategies"] = st
+        return out
     except Exception:  # noqa: BLE001 - knowledge is advisory; a damaged store never blocks editing
-        return {}
+        return out
 
 
 def task_action(bt: Any, args: dict[str, Any], ctx: CallContext | None) -> dict[str, Any]:
