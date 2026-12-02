@@ -24,7 +24,7 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 
 | Gate | Status |
 |---|---|
-| T1 cut all the silences | PASS (FX3, headless). T1.7 caption timing still fails (worst cue 18 frames; limit ±2) |
+| T1 cut all the silences | PASS (FX3, headless) + **T1.7 PASS** on known word boundaries (worst cue 0.41 frames vs ±2 limit; FX3 cue table kept as report) |
 | T2 full brief (Appendix A) | PASS 8/8 measured checks; T2.1, T2.2 and T2.10 are for a person to judge |
 | T3 free-form requests | PASS 10/10 |
 | T4 apply / rollback | Accept and apply PASS in the app (`8064754fe`); a forced mid-batch failure test still to be written |
@@ -119,7 +119,7 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
   one step. Needs the app (C++ bridge plus AI panel).
 - **T9: shortcuts and UI** (Phase 8). Every key in the master prompt's section 5 table does the Premiere action; the default
   workspace matches section 5; no internal codes or raw markdown in the main UI.
-- **T1.7: caption timing.** It needs a ground truth for word boundaries inside continuous speech (see TRACKER open item 7).
+- **T1.7: caption timing.** Done on known word boundaries (`tests/bangonpro/acceptance/run_t1_known_words.py`, worst cue 0.41 frames vs ±2 limit; 6/6 cues including 3 mid-sentence starts; FX3 cue list kept in `docs/evidence/v1.8/phase1/T1b-captions/result.md`).
 - **T4 forced failure.** A forced failure halfway through a batch must leave no partial changes (TimelineCommandEngine
   transactions).
 
@@ -159,9 +159,9 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
 
 ## 6. Things only the owner can do
 
-1. Free disk space on the Mac's internal drive (long renders get killed at 99% full).
+1. ~~Free disk space on the Mac's internal drive~~ (Done 2 Dec: After Effects 46 GB cache cleared; 54 GB free).
 2. Run `gh auth refresh -s workflow` so the CI workflow fix can be pushed.
-3. Retire their own learned skill "cut all the silences" (from job `job_20261130-114743_404cb7`): it replays one fixed cut.
+3. ~~Retire their own learned skill "cut all the silences"~~ (Done 2 Dec: `sk_3fc8285340d2`, `sk_82b1c4e5018a`, `sk_99fd2dd5c9f2` retired with owner approval).
 4. Say whether more unfamiliar footage is available for T12, and when to do Developer ID signing.
 
 ## 7. How the last session worked (to avoid repeating it)

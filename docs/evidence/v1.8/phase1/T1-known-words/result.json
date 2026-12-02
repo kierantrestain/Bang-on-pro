@@ -1,0 +1,88 @@
+{
+  "title": "T1 on a clip with known word boundaries",
+  "commit": "7960923cd",
+  "words": 64,
+  "checks": [
+    {
+      "id": "T1.1",
+      "name": "Sequence matches the source's resolution and exact frame rate",
+      "passed": true,
+      "value": "1920x1080 @ 60000/1001",
+      "threshold": "1920x1080 @ 60000/1001",
+      "detail": ""
+    },
+    {
+      "id": "T1.2",
+      "name": "First clip starts within 0.15 s of the first spoken word",
+      "passed": true,
+      "value": 0.072,
+      "threshold": "0..0.15",
+      "detail": "first word 'YouTube' starts 0.072s into the edit"
+    },
+    {
+      "id": "T1.3",
+      "name": "No pause longer than 0.35 s remains (silence between words)",
+      "passed": true,
+      "value": 0.12,
+      "threshold": 0.35,
+      "detail": "0 silent pause(s) over the limit"
+    },
+    {
+      "id": "T1.3b",
+      "name": "No silent stretch longer than 0.35 s in the assembled dialogue (acoustic)",
+      "passed": true,
+      "value": 0.21,
+      "threshold": 0.35,
+      "detail": "threshold -234.0 dBFS; longest silent run ends at 0:16.39"
+    },
+    {
+      "id": "T1.3c",
+      "name": "No word clipped at a cut",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": "padding at cuts min 0.043s, median 0.100s"
+    },
+    {
+      "id": "T1.4",
+      "name": "No gaps or black frames between clips",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": ""
+    },
+    {
+      "id": "T1.5",
+      "name": "Audio and video clip lists are identical",
+      "passed": true,
+      "value": "V 6 / A 6",
+      "threshold": "identical",
+      "detail": ""
+    },
+    {
+      "id": "T1.6",
+      "name": "Every edit point removes time",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": "5 edit point(s); all remove time"
+    },
+    {
+      "id": "T1.7",
+      "name": "Captions line up with the words within \u00b12 frames",
+      "passed": true,
+      "value": 0.41,
+      "threshold": 2,
+      "detail": "6 cue(s), 6 matched (100%), 0 unmatched"
+    },
+    {
+      "id": "T1.8",
+      "name": "Planned duration = actual duration \u00b1 1 frame",
+      "passed": true,
+      "value": 34.268,
+      "threshold": 34.268,
+      "detail": "planned 2054 frames at 60000/1001; timeline 2054 frames at 60000/1001"
+    }
+  ],
+  "passed": true
+}
