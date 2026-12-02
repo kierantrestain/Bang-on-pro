@@ -109,8 +109,17 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
   checkpoint 6); live two-provider failover can only be tested after that.
 - **T14**: done (4/4) with a simulated editor. Stronger evidence: real corrections from the owner on two
   productions, and a held-out third.
-- **T11: zero manual edits.** Complete supported productions (FX3 with the Appendix A brief, the podcast) and count the
-  mandatory manual timeline edits; the target is 0.
+- **T11: zero manual edits** (in progress). Count the timeline edits a production still needs: a QC block, or a brief
+  instruction the timeline doesn't show. For FX3 with Appendix A, the one "not done" instruction in T2's coverage is
+  "Use simple diagrams or numbered steps where the spoken content supports them". The speech does support it ("Proper TV
+  is different. Sets, multiple cameras, formats…" is a spoken list; "15.8% … Netflix 7.7" is a figure comparison), so it
+  is a real gap. Plan:
+  1. Detect spoken lists (3+ comma-separated items in one sentence; first/second/third) and figure comparisons in the
+     transcript.
+  2. Give them, with timecodes, to the Director's context and the graphics/VFX planning (`bop_add_graphic` numbered_list /
+     stat_card).
+  3. Let the coverage ledger mark such conditional instructions "not applicable" only when no list or figure exists.
+  4. Then rerun T2, and a T11 harness over the T1, T2, T8 and T15 jobs (status, QC errors, ledger not-done count).
 - **T12: unfamiliar footage.** The owner's podcast (new to the pipeline before 2 December) is a candidate; ask the owner
   for more footage.
 - **T6: live view** (Phase 6 live editing). Edits appear step by step on the live timeline while the playhead follows the
