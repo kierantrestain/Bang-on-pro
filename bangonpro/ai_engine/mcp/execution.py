@@ -417,6 +417,21 @@ def _strategy_params(bt: Any, learning: bool) -> dict[str, dict[str, Any]]:
         return {}
 
 
+def blocked_message(exc: Exception, retry_at: float | None, now: float | None = None) -> str:
+    """What the editor reads when no reasoning is available (V1.8, T13): plain words, local time, what happens next."""
+    from datetime import datetime
+
+    from bangonpro.ai_engine.mcp.reasoning import BudgetExhausted
+
+    why = "today's AI reasoning budget is used up" if isinstance(exc, BudgetExhausted) else "your AI subscription has reached its usage limit or is not available"
+    when = ""
+    if retry_at:
+        mins = max(1, round((float(retry_at) - (time.time() if now is None else now)) / 60))
+        span = f"{mins} min" if mins < 90 else f"{mins / 60:.1f} hours"
+        when = f" It should be available again at {datetime.fromtimestamp(float(retry_at)).astimezone():%H:%M} (in about {span})."
+    return f"Nothing was changed: {why}.{when} The request is kept and can be resumed then; edits that need no AI reasoning still work."
+
+
 def run_cycle(bt: Any, instruction: str, reasoner: Any, *, ctx: CallContext | None = None, max_rounds: int = MAX_PLAN_ROUNDS, cancel: Any = None,
               learning: bool = True, resume_task: str | None = None) -> dict[str, Any]:
     """Drive one instruction end to end: validated skill first (no reasoning), else ``reasoner`` as the Executive's planner.
@@ -499,7 +514,7 @@ def run_cycle(bt: Any, instruction: str, reasoner: Any, *, ctx: CallContext | No
                 _checkpoint(ws, tid, cyc, status="blocked")
                 trace.append({"phase": "blocked", "reason": str(exc)[:200]})
                 return {"status": "blocked", "task_id": tid, "result": result, "trace": trace, "reasoner": getattr(reasoner, "kind", "?"), "retry_at": cyc["blocked"]["retry_at"],
-                        "processing_sec": round(time.perf_counter() - t0, 3), "usage": _usage(reasoner)}
+                        "message": blocked_message(exc, cyc["blocked"]["retry_at"]), "processing_sec": round(time.perf_counter() - t0, 3), "usage": _usage(reasoner)}
             except ReasonerError as exc:  # unusable answer, cancelled call, or nothing authorised
                 if tid is None:
                     if cyc["round"] == 0 and not resume_task:

@@ -132,15 +132,15 @@ def main(argv: list[str] | None = None) -> int:
     before_rows, before_titles = clip_rows(pick_project(job)), _titles(job)
     res = department(env, "revise", str(job), REQUEST)
     rev = res.get("revision") if isinstance(res.get("revision"), dict) else res
-    text = json.dumps(res, default=str).lower()
     unchanged = clip_rows(pick_project(job)) == before_rows and _titles(job) == before_titles
-    says_when = any(w in text for w in ("until", "again at", "available again", "resets", "retry"))
+    message = str(res.get("message") or rev.get("message") or "")
+    says_when = "nothing was changed" in message.lower() and "available again at" in message.lower()  # what the editor reads
     not_done = str(res.get("status") or rev.get("status") or "") not in ("verified", "applied", "done")
     checks.append(_check("T13.1", "Out of usage: nothing changes, nothing is called done, the answer says when reasoning is back",
                          unchanged and not_done and says_when,
                          {"status": res.get("status") or rev.get("status"), "path": res.get("path"), "timeline_unchanged": unchanged, "says_when": says_when,
-                          "message": str(res.get("message") or rev.get("message") or res.get("error") or "")[:300]},
-                         "unchanged timeline; not verified; a reset time or retry given"))
+                          "message": message[:300] or str(res.get("error") or "")[:300], "retry_at_given": bool(res.get("retry_at"))},
+                         "unchanged timeline; not verified; the editor is told nothing changed and when reasoning is back (local time)"))
 
     # T13.2 — the limit has reset: the same request goes through
     _reasoning_config(config, parked_until=None)
