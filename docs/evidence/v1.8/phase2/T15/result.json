@@ -1,0 +1,199 @@
+{
+  "title": "T15 \u2014 reference-style editing",
+  "reference": "kallaway_ref.mp4",
+  "jobs": {
+    "default": "fx3_youtube_talking_head",
+    "styled": "fx3_ref_kallaway"
+  },
+  "commit": "5315609dc",
+  "summary": {
+    "dimensions_where_default_differs": 8,
+    "moved_closer": 7,
+    "moved_further": []
+  },
+  "dimensions": [
+    {
+      "dimension": "Cuts per minute",
+      "reference": 5.33,
+      "default": 0.0,
+      "styled": 4.4,
+      "default_distance": 8.5811,
+      "styled_distance": 0.1917,
+      "tolerance": 0.15,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Median shot (s)",
+      "reference": 7.758,
+      "default": 68.168,
+      "styled": 8.224,
+      "default_distance": 2.1733,
+      "styled_distance": 0.0583,
+      "tolerance": 0.15,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Dissolve share",
+      "reference": 0.037,
+      "default": 0.0,
+      "styled": 0.0,
+      "default_distance": 0.037,
+      "styled_distance": 0.037,
+      "tolerance": 0.05,
+      "verdict": "matches (both)"
+    },
+    {
+      "dimension": "Burned-in captions",
+      "reference": false,
+      "default": false,
+      "styled": false,
+      "default_distance": 0.0,
+      "styled_distance": 0.0,
+      "tolerance": 0.0,
+      "verdict": "matches (both)"
+    },
+    {
+      "dimension": "Full-screen graphics share",
+      "reference": 0.188,
+      "default": 0.0,
+      "styled": 0.231,
+      "default_distance": 0.188,
+      "styled_distance": 0.043,
+      "tolerance": 0.03,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Brightness (median luma)",
+      "reference": 0.1917,
+      "default": 0.397,
+      "styled": 0.1909,
+      "default_distance": 0.2053,
+      "styled_distance": 0.0008,
+      "tolerance": 0.02,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Saturation",
+      "reference": 0.3858,
+      "default": 0.1882,
+      "styled": 0.3335,
+      "default_distance": 0.1976,
+      "styled_distance": 0.0523,
+      "tolerance": 0.02,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Warmth (R-B balance)",
+      "reference": -0.1852,
+      "default": -0.0831,
+      "styled": -0.2563,
+      "default_distance": 0.1021,
+      "styled_distance": 0.0711,
+      "tolerance": 0.03,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Loudness (LUFS)",
+      "reference": -13.3,
+      "default": -14.2,
+      "styled": -13.6,
+      "default_distance": 0.9,
+      "styled_distance": 0.3,
+      "tolerance": 0.5,
+      "verdict": "closer to the reference"
+    },
+    {
+      "dimension": "Median pause (s)",
+      "reference": 0.279,
+      "default": 0.363,
+      "styled": 0.345,
+      "default_distance": 0.084,
+      "styled_distance": 0.066,
+      "tolerance": 0.05,
+      "verdict": "no closer"
+    },
+    {
+      "dimension": "Punch-in style",
+      "reference": false,
+      "default": false,
+      "styled": false,
+      "default_distance": 0.0,
+      "styled_distance": 0.0,
+      "tolerance": 0.0,
+      "verdict": "matches (both)"
+    }
+  ],
+  "passed": true,
+  "reference_observations": {
+    "pacing": {
+      "shot_count": 109,
+      "cut_count": 108,
+      "cuts_per_minute": 5.33,
+      "median_shot_sec": 7.758,
+      "p25_shot_sec": 4.63,
+      "p75_shot_sec": 15.39,
+      "min_shot_sec": 1.251,
+      "max_shot_sec": 76.061,
+      "pacing_tier": "balanced"
+    },
+    "transitions": {
+      "hard_cut_share": 0.963,
+      "dissolve_ratio": 0.037,
+      "fade_in_sec": 0.0,
+      "fade_out_sec": 0.0
+    },
+    "captions": {
+      "detected": false,
+      "position": "center",
+      "text_band_energy": 0.0091
+    },
+    "graphics": {
+      "detected": true,
+      "preferred_position": "top_right",
+      "accent_hex": "#183868",
+      "overlay_transitions": 3,
+      "fullscreen_share": 0.188
+    },
+    "colour": {
+      "median_luma": 0.1917,
+      "contrast_span": 0.5466,
+      "mean_saturation": 0.3858,
+      "warmth_rb": -0.1852,
+      "mean_rgb": [
+        0.1718,
+        0.1772,
+        0.2061
+      ],
+      "treatment": "cool_editorial",
+      "camera_look": {
+        "frames": 39,
+        "median_luma": 0.1923,
+        "contrast_span": 0.5503,
+        "mean_saturation": 0.3429,
+        "warmth_rb": -0.0282,
+        "mean_rgb": [
+          0.193,
+          0.1863,
+          0.1985
+        ]
+      }
+    },
+    "audio": {
+      "integrated_lufs": -13.3,
+      "loudness_range_lu": 2.4,
+      "true_peak_dbtp": -0.5,
+      "silence_count": 4,
+      "median_pause_sec": 0.279,
+      "silence_ratio": 0.0062,
+      "speech_onset_sec": 0.0,
+      "measured": true
+    },
+    "camera_framing": {
+      "mean_motion_energy": 0.1072,
+      "framing_area_std": 0.3456,
+      "zoom_punch_events": 0,
+      "punch_in_share": 0.0,
+      "dynamic_zoom_style": false
+    }
+  }
+}

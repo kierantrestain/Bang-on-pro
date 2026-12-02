@@ -51,7 +51,8 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T7 manual edits respected | **PASS (headless)**: a hand trim of the draft survives "tighten the pacing" (the editor's changed range is locked and their cut kept; their version is saved beside the draft); a locked range is never modified (existing tests). Not yet verified in the app | `test_a_hand_trim_survives_a_pacing_revision` |
 | T10 export | **PASS 4/4** (`7b424b432`+): master 3840x2160 @ 60000/1001 at −14.7 LUFS (bitrate raised to YouTube's 4K60 recommendation, 68 Mbit/s); three 9:16 shorts framed on the face (head estimate; was cut off at the edge on one short); the .srt matches the timeline captions frame for frame (captions were one frame long); the OTIO has the project's cuts. Opening the OTIO/XML in Premiere or Resolve is not automated | `docs/evidence/v1.8/phase2/T10/result.md`, `tests/bangonpro/acceptance/run_t10.py` |
 | T8 multi-camera | **PASS 4/4** (`8505b866a`) on the owner's two-camera podcast (four people, one shared sound mix). Sync is 0 frames off at all 46 clip edges, measured with a copy of camera 2 shifted by a known 34 frames. 13/13 speaker turns open on the speaker and 80% of speech is on the speaker's camera; one turn of each of the four voices was checked by eye. 100% of crosstalk is on the wide (synthetic side-by-side wide: none was shot). "More reaction shots": 7 → 12 cutaways with turns still on the speaker, and undo is exact. Speakers come from voices and faces when the cameras share one mix (`department/active_speaker.py`) | `docs/evidence/v1.8/phase2/T8/`, `tests/bangonpro/acceptance/run_t8.py` |
-| T6, T9, T11–T15 | Not started (T12 unfamiliar footage; T15 reference edits: the owner's references are a Kallaway video and a personal-brands explainer) | — |
+| T15 reference-style editing | **PASS** (`5315609dc`; FX3 edited with the default profile and with the style learned from the owner's Kallaway reference, each rendered and measured by the reference's own analyser): 7 of the 8 dimensions where the default edit differs moved closer, none further. Cuts 0 → 4.4/min (reference 5.3), median shot 68 → 8.2 s (7.8), full-screen cards 0 → 23% (19%), brightness 0.40 → 0.19 (0.19), saturation 0.19 → 0.33 (0.39), warmth −0.08 → −0.26 (−0.19), loudness −14.2 → −13.6 (−13.3); pauses unchanged (FX3's are kept as meaningful) | `docs/evidence/v1.8/phase2/T15/`, `tests/bangonpro/acceptance/run_t15.py` |
+| T6, T9, T11–T14 | Not started (T12 needs unfamiliar footage) | — |
 
 T1 passes in the headless department pipeline. It still has to be confirmed **in the running app**
 (the live bridge applies the same batches); that needs a built binary — see "Open items".
@@ -332,3 +333,29 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
      undoes a cutting rhythm the editor asked for (it had raised the minimum shot twice).
   6. *transcript.json* was not written when the transcript came from the cache; it is now rebuilt every run.
   7. *Not verified yet*: none of this in the running app; no hour-long multicam show has been run.
+- **Checkpoint 5 (2 December, T15 against the owner's reference)**. The two references the owner gave (the "Kallaway
+  reference" and the one sent with the podcast) are the same video. What T15 exposed, and what changed:
+  1. *The style learner measured the wrong frames*. It compared 18 frames from the first three minutes, about 10 s
+     apart. Hard cuts read as 85% dissolves, card text as centred captions, and content changes as punch-ins. Fades
+     were judged 10 s apart, and the grade aimed at an average that included blue cards. Each is now measured where it
+     happens: transitions and punch-ins at the cuts (net of motion), captions on presenter frames, fades at the ends,
+     frames spread over the whole video, and the grade from presenter frames.
+  2. *Cards*: a style whose reference cuts to full-screen graphics now gets full-screen cards (the same share of the
+     programme, as long as its typical shot, on sentence starts).
+  3. *Profiles on external drives*: macOS `._` resource forks beside a learned style stopped a job loading it. Profile
+     scans now skip them, and a style can be named with a hyphen or an underscore.
+  4. *Render stall (MLT)*: on the FX3 draft, melt froze for good at the same frame whenever an output size was asked
+     for (even the project's own 3840x2160); without a size it renders. The product's master export sets no size, but
+     review proxies do. Every melt render now has a watchdog: no progress for 120 s stops it with the frame it stuck at,
+     instead of hanging the export. Root cause in MLT not found yet.
+  5. *Loudness gap (fixed)*: both T15 renders and T10's master came out 0.7–1.3 dB under the Audio Engineer's target
+     (T10's master: −14.7 against −14). The chain ends in MLT's `dynamic_loudness`, which the engineer measured through
+     an ffmpeg stand-in (`loudnorm`) that behaves differently. The emitted draft's sound is now rendered through MLT
+     (audio only), the trim is corrected by the difference, and QC's stand-in is calibrated by it. FX3: default
+     −14.3 → −14.0, styled −14.2 → −13.3 (`job.json` → `render_loudness`). Open item 5 is done.
+  6. *Environment*: the Mac's internal disk is at 99% (5.5 GB free; Adobe's cache alone is 46 GB). A one-piece 4K render
+     was killed half way. The owner should free space before long renders.
+  7. *CI*: macOS long-form revision is blocked by QC: RESIDUAL_DEAD_AIR after "Tighten the opening but keep the natural
+     conversation" (the journey now names the agent and, next run, the timecode). Not reproduced locally. Linux QA was
+     cancelled twice at its 30-minute limit when apt took 26 minutes; the 60-minute limit is changed in the working copy but
+     cannot be pushed until the GitHub login has the `workflow` permission.
