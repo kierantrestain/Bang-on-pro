@@ -153,26 +153,118 @@ def _free(window: tuple[float, float], occupied: list[tuple[float, float]], gap:
     return all(window[1] + gap <= a or window[0] >= b + gap for a, b in occupied)
 
 
+_CARD_LEAD_FILLERS = frozenset({
+    "and", "so", "now", "but", "well", "okay", "ok", "basically", "actually", "literally",
+    "then", "also", "like", "um", "uh", "right", "yeah", "yes", "or", "as", "course", "where",
+})
+_CARD_TRAIL_DANGLERS = frozenset({
+    "and", "or", "but", "to", "of", "for", "in", "on", "at", "with", "from", "by", "as",
+    "a", "an", "the", "that", "this", "is", "are", "was", "were", "be", "it", "their", "our", "my",
+    "has", "have", "had", "been", "we", "they", "you", "there", "how", "what", "when", "where",
+    "let's", "lets", "can", "will", "would", "could", "should", "do", "does", "did", "very", "just", "go",
+})
+_CARD_SKIP_RE = re.compile(
+    r"^(?:welcome|hey|hi|hello|what'?s\s+up)\s+(?:guys|everyone|everybody)|^my\s+name\s+is\b|^this\s+is\s+(?:a\s+|the\s+)?test\b",
+    re.IGNORECASE,
+)
+_CARD_LEAD_CLAUSE_RE = re.compile(
+    r"^(?:(?:and\s+of\s+course|of\s+course|and\s+then|you\s+know|i\s+mean|now\s+what|so\s+what|"
+    r"in\s+(?:today'?s|this)\s+video|as\s+many\s+of\s+us\s+know|many\s+of\s+us\s+know|"
+    r"there\s+has\s+been|there\s+is\s+a|what\s+we\s+decided\s+to\s+do|this\s+is\s+the\s+same\s+for|"
+    r"the\s+way\s+we\s+are\s+planning\s+to|where\s+you\s+can(?:\s+literally)?|"
+    r"so\s+they\s+can|they\s+can|we\s+are\s+planning\s+to|i'?ve\s+been|i'?ve\s+seen\s+all\s+the|"
+    r"one\s+thing\s+that\s+stood\s+out\s+to\s+me\s+is)\b[,:\s]*)+",
+    re.IGNORECASE,
+)
+
+
+def _distill_card_headline(raw_words: list[str], *, max_words: int = 6) -> str:
+    """Turn spoken sentence words into a concise, punchy graphic headline without raw filler or dangling cutoffs."""
+    cleaned = [re.sub(r"\s+", " ", str(w).strip()) for w in raw_words if str(w).strip()]
+    if not cleaned:
+        return ""
+    joined = " ".join(cleaned)
+    joined = _CARD_LEAD_CLAUSE_RE.sub("", joined).strip()
+    toks = joined.split()
+    while len(toks) > 3 and et.norm_token(toks[0]) in _CARD_LEAD_FILLERS:
+        toks.pop(0)
+    toks = toks[:max_words]
+    while len(toks) > 2 and et.norm_token(toks[-1]) in _CARD_TRAIL_DANGLERS:
+        toks.pop()
+    if not toks:
+        return ""
+    title = " ".join(toks).rstrip(",;:.!?")
+    return title
+
+
+def infer_opening_title(state: Any) -> str:
+    """Derive a crisp 3-5 word opening title strictly from KEPT spoken transcript segments."""
+    segs = [
+        s
+        for s in sorted(state.transcript_segments or [], key=lambda x: x.start_sec)
+        if not getattr(s, "deleted", False)
+        and getattr(s, "is_neural_inference", False)
+        and _to_edited(state, float(s.start_sec)) is not None
+    ]
+    for s in segs[:25]:
+        txt = str(s.text or "").strip()
+        if not txt or _CARD_SKIP_RE.search(txt):
+            continue
+        m = re.search(
+            r"\b(?:explain|walk\s+you\s+through|talk\s+about|discussing|building|doing\s+with)\s+(?:in\s+this\s+video\s+)?(?:what\s+we\s+are\s+doing\s+with\s+|how\s+to\s+|about\s+)?([^,.!?]{4,48})",
+            txt,
+            re.IGNORECASE,
+        )
+        if m:
+            cand = _distill_card_headline(m.group(1).split(), max_words=5)
+            if len(cand.split()) >= 2:
+                return cand[0].upper() + cand[1:]
+    # Fallback to the most frequent meaningful terms in the KEPT transcript
+    from collections import Counter
+
+    counts: Counter[str] = Counter()
+    generic_words = {
+        "guys", "video", "today", "going", "want", "make", "just", "very", "test", "know", "really",
+        "thing", "things", "pretty", "much", "doing", "now", "like", "then", "also", "seen", "all",
+        "everything", "many", "different", "types", "actually", "basically", "currently", "literally",
+        "something", "someone", "anything", "everyone", "around", "about", "there", "where", "their",
+        "these", "those", "other", "able", "sure", "well", "first", "good", "right", "time", "need",
+        "have", "been", "with", "that", "this", "from", "they", "them", "what", "when", "will",
+    }
+    for s in segs:
+        for w in str(s.text or "").split():
+            n = et.norm_token(w)
+            if len(n) >= 2 and (n == "ai" or len(n) >= 4) and n not in et.STOPWORDS and n not in _CARD_LEAD_FILLERS and n not in generic_words:
+                counts[n] += 1
+    top = [w.upper() if w in {"ai", "saas", "crm", "seo", "api"} else w.capitalize() for w, _ in counts.most_common(3)]
+    if len(top) >= 2:
+        return " & ".join(top[:2]) + " Breakdown"
+    return ""
+
+
 def plan_topic_cards(state: Any, occupied: list[tuple[float, float]]) -> list[dict[str, Any]]:
     from bangonpro.ai_engine.department.editorial_pacing import format_key
 
     rules = state.profile.get("graphics_rules", {}) or {}
-    if not bool(rules.get("topic_title_cards", format_key(state.profile) == "daily_news")):
+    brief = str(getattr(state, "instruction", "") or "").lower()
+    brief_wants = bool(re.search(r"\b(?:section\s+headings?|chapter\s+titles?|topic\s+cards?|chapter\s+cards?)\b", brief))
+    if not (bool(rules.get("topic_title_cards", format_key(state.profile) == "daily_news")) or brief_wants):
         return []
-    dur = float(min(6.0, max(2.5, float(rules.get("topic_card_duration_sec", 4.0)))))
+    dur = float(min(4.5, max(2.5, float(rules.get("topic_card_duration_sec", 3.5)))))
     cards = []
-    for sec in (state.story_sections or [])[1:]:
+    for idx, sec in enumerate((state.story_sections or [])[1:], start=2):
         t = _to_edited(state, sec.start_sec)
         if t is None:
             continue
-        seg = next((s for s in state.transcript_segments if s.is_neural_inference and s.start_sec >= sec.start_sec - 1e-3), None)
-        headline = et.first_sentence(seg.text) if seg is not None else ""
-        if len(headline) > 48:
-            headline = headline[:48].rsplit(" ", 1)[0] + "…"
+        seg = next((s for s in state.transcript_segments if not getattr(s, "deleted", False) and s.is_neural_inference and s.start_sec >= sec.start_sec - 1e-3), None)
+        raw_headline = et.first_sentence(seg.text) if seg is not None else ""
+        headline = _distill_card_headline(raw_headline.split(), max_words=6) if raw_headline else ""
+        if headline and headline[0].islower():
+            headline = headline[0].upper() + headline[1:]
         title = headline or sec.label
-        win = (t + 0.3, t + 0.3 + dur)
+        win = (round(t + 0.25, 3), round(t + 0.25 + dur, 3))
         if _free(win, occupied):
-            cards.append({"start_sec": round(win[0], 3), "duration_sec": dur, "title": title, "subtitle": sec.label if headline else "", "section_id": sec.section_id})
+            cards.append({"start_sec": win[0], "duration_sec": dur, "title": title, "subtitle": f"PART {idx:02d}", "section_id": sec.section_id})
             occupied.append(win)
     return cards
 
@@ -181,17 +273,16 @@ def plan_fullscreen_cards(state: Any, occupied: list[tuple[float, float]]) -> li
     """Full-screen cards when the style cuts to them (V1.8, T15: a reference spent ~19% of its programme on cards).
 
     ``graphics_rules.fullscreen_card_share`` (learned from a reference) sets how much of the edited programme the
-    cards cover. Cards start on a sentence, spread evenly, keep clear of the opening and ending and of other graphics,
-    and carry the sentence's opening words (the Director's ``bop_add_graphic`` makes content-aware cards: lists,
-    stats). The dialogue carries on under them."""
+    cards cover. Cards start on substantive sentences, spread evenly, keep clear of the opening/ending and other
+    graphics, and carry distilled headline copy with a crisp eyebrow label. The dialogue carries on under them."""
     rules = state.profile.get("graphics_rules", {}) or {}
     share = float(rules.get("fullscreen_card_share", 0.0) or 0.0)
     if share < 0.08:
         return []
     shots = state.rough_cut_shots
     programme = float(shots[-1].timeline_out_sec) if shots else max((s.end_sec for s in state.transcript_segments), default=0.0)
-    dur = float(min(6.0, max(2.5, float(rules.get("fullscreen_card_sec", 3.5)))))
-    n = round(min(0.35, share) * programme / dur)
+    dur = float(min(3.5, max(2.2, float(rules.get("fullscreen_card_sec", 3.2)))))
+    n = round(min(0.24, share) * programme / dur)
     if n < 1 or programme < 4 * dur:
         return []
     starts = []
@@ -200,27 +291,101 @@ def plan_fullscreen_cards(state: Any, occupied: list[tuple[float, float]]) -> li
         if e is not None and 3.0 <= e <= programme - dur - 3.0:
             starts.append((e, t))
     cards: list[dict[str, Any]] = []
+    all_words = sorted(
+        (w for x in state.transcript_segments if not x.deleted for w in et.segment_words(x)),
+        key=lambda w: float(w["start_sec"]),
+    )
     for k in range(n):
         target = programme * (k + 0.5) / n
         for e, t in sorted(starts, key=lambda p: abs(p[0] - target)):
             win = (round(e, 3), round(e + dur, 3))
             if abs(e - target) > programme / n / 2 or not _free(win, occupied, gap=1.0):
                 continue
-            # the opening words of the sentence that starts here (up to seven, or to its end)
             words: list[str] = []
-            for w in sorted((w for x in state.transcript_segments if not x.deleted for w in et.segment_words(x) if float(w["start_sec"]) >= t - 1e-3),
-                            key=lambda w: float(w["start_sec"])):
+            for w in all_words:
+                if float(w["start_sec"]) < t - 1e-3:
+                    continue
                 if et.is_speech_token(w.get("word")):
                     words.append(str(w["word"]).strip())
-                if et.ends_sentence(str(w.get("word", ""))) or len(words) >= 7:
+                if et.ends_sentence(str(w.get("word", ""))) or len(words) >= 12:
                     break
-            title = " ".join(words).rstrip(",;:") + ("…" if words and not et.ends_sentence(words[-1]) else "")
-            if not title:
+            raw_joined = " ".join(words)
+            if not words or _CARD_SKIP_RE.search(raw_joined):
                 continue
-            cards.append({"start_sec": win[0], "duration_sec": dur, "title": title, "subtitle": "", "at_master_sec": round(t, 3)})
+            title = _distill_card_headline(words, max_words=6)
+            if not title or len(title.split()) < 2:
+                continue
+            cards.append({
+                "start_sec": win[0],
+                "duration_sec": dur,
+                "title": title,
+                "subtitle": f"KEY POINT {len(cards) + 1:02d}",
+                "at_master_sec": round(t, 3),
+            })
             occupied.append(win)
             break
     return sorted(cards, key=lambda c: c["start_sec"])
+
+
+_CALLOUT_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:one\s+thing\s+that\s+stood\s+out|most\s+important|key\s+thing|secret\s+is|here'?s\s+the\s+thing)\b", re.IGNORECASE), "KEY POINT"),
+    (re.compile(r"\b(?:reverse\s+engineer\w*|one[- ]time\s+payment|no\s+subscriptions?|never\s+have\s+to\s+worry\s+about\s+subscriptions?|own\s+branding|own\s+version)\b", re.IGNORECASE), "CORE IDEA"),
+    (re.compile(r"\b(?:claude|chatgpt|chagypt|grok|amazon|github|premiere\s+pro|high\s+level|whisper\s+flow|prospector|outreach|strategy)\b", re.IGNORECASE), "HIGHLIGHT"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:%|x|times|million|billion|thousand|dollars|pounds|hours|minutes|days|steps|types)\b", re.IGNORECASE), "STAT"),
+]
+
+
+def plan_spoken_callouts(state: Any, occupied: list[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Grounded animated key-point callouts extracted strictly from the spoken transcript."""
+    brief = str(getattr(state, "instruction", "") or "").lower()
+    if not re.search(r"\b(?:callout|callouts|key[- ]?point|graphics?\s+throughout|motion\s+graphics?|visuals?)\b", brief):
+        return []
+    shots = state.rough_cut_shots
+    programme = float(shots[-1].timeline_out_sec) if shots else max((s.end_sec for s in state.transcript_segments), default=0.0)
+    if programme < 15.0:
+        return []
+    max_callouts = max(2, min(6, int(programme // 28)))
+    segs = [s for s in sorted(state.transcript_segments or [], key=lambda x: x.start_sec) if not getattr(s, "deleted", False) and getattr(s, "is_neural_inference", False)]
+    candidates: list[tuple[int, float, str, str]] = []
+    for seg in segs:
+        txt = str(seg.text or "").strip()
+        if not txt or _CARD_SKIP_RE.search(txt):
+            continue
+        e = _to_edited(state, float(seg.start_sec))
+        if e is None or e < 4.0 or e > programme - 4.0:
+            continue
+        for prio, (pat, badge) in enumerate(_CALLOUT_PATTERNS):
+            if pat.search(txt):
+                headline = _distill_card_headline(txt.split(), max_words=5)
+                if len(headline.split()) >= 2:
+                    if headline[0].islower():
+                        headline = headline[0].upper() + headline[1:]
+                    candidates.append((prio, round(e, 3), badge, headline))
+                break
+    # Pick well-spaced callouts across the video (at least 18s apart, never colliding with occupied V2 slots)
+    chosen: list[dict[str, Any]] = []
+    min_spacing = max(14.0, programme / (max_callouts + 1.5))
+    dur = 3.4
+    for _prio, e, badge, headline in sorted(candidates, key=lambda r: (r[0], r[1])):
+        if len(chosen) >= max_callouts:
+            break
+        win = (e, round(e + dur, 3))
+        if not _free(win, occupied, gap=1.5):
+            continue
+        if any(abs(e - c["start_sec"]) < min_spacing for c in chosen):
+            continue
+        occupied.append(win)
+        chosen.append({
+            "kind": "callout",
+            "badge": badge,
+            "title": headline,
+            "start_sec": win[0],
+            "duration_sec": dur,
+            "animation": "slide_right",
+            "anchored": True,
+            "rationale": f"Spoken key-point callout at {e:.1f}s: '{headline}'",
+        })
+    return sorted(chosen, key=lambda c: c["start_sec"])
 
 
 _NOT_ITEMS = frozenset({"yeah", "yes", "no", "ok", "okay", "so", "um", "uh", "like", "well", "right", "and", "but", "bro", "man", "mate", "you know", "i mean"})

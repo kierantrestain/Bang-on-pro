@@ -279,9 +279,23 @@ def _xml_text(
     return (
         f'<item type="QGraphicsTextItem" z-index="{z}">'
         f'<position x="{x}" y="{y}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
-        f'<content font="{esc_font}" font-size="{font_size}" font-weight="{font_weight}" '
+        f'<content font="{esc_font}" font-pixel-size="{font_size}" font-weight="{font_weight}" '
         f'font-color="{color_rgba}" shadow="1;#99000000;2;2;4">{esc_text}</content>'
         f"</item>"
+    )
+
+
+def _brighten_accent(rgb: tuple[int, int, int], min_luma: float = 0.28) -> tuple[int, int, int]:
+    """Ensure dark learned brand accents (e.g. #183868) remain crisp and legible on dark plates."""
+    r, g, b = rgb
+    luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    if luma >= min_luma:
+        return rgb
+    boost = min(2.6, min_luma / max(0.05, luma))
+    return (
+        min(255, max(56, round(r * boost + 28))),
+        min(255, max(56, round(g * boost + 28))),
+        min(255, max(56, round(b * boost + 28))),
     )
 
 
@@ -303,7 +317,7 @@ def render_motion_graphic_xml(
     tmpl = MOTION_TEMPLATES.get(kind, MOTION_TEMPLATES["callout"])
     pos = position or str(tmpl["position"])
     x0, y0, w, h = position_bbox(float(tmpl["box_w"]), float(tmpl["box_h"]), pos, width, height)
-    ar, ag, ab = _hex_to_rgb(accent_hex)
+    ar, ag, ab = _brighten_accent(_hex_to_rgb(accent_hex))
     accent_rgba = f"{ar},{ag},{ab},255"
     plate_rgb = (18, 22, 28)
     plate_rgba = f"{plate_rgb[0]},{plate_rgb[1]},{plate_rgb[2]},232"
@@ -394,14 +408,18 @@ def render_motion_graphic_xml(
         # that never pass one, but the Director's callouts read as the spoken phrase alone.
         badge = str(data.get("badge", "NOTE") or "").upper()[:14]
         items.append(_xml_rect(x0, y0, w, h, plate_rgba, 0))
+        items.append(_xml_rect(x0, y0, bar_w, h, accent_rgba, 1))
+        pad_x = bar_w + max(18, round(width * 0.012))
         if badge:
-            badge_w = min(w // 3, max(78, len(badge) * 14 + 24))
-            items.append(_xml_rect(x0 + 14, y0 + 14, badge_w, max(26, round(h * 0.28)), accent_rgba, 1))
-            items.append(_xml_text(x0 + 22, y0 + 17, badge, font_family=font_family, font_size=max(14, round(height * 0.016)), font_weight=800, color_rgba="255,255,255,255", z=2))
-        else:
-            items.append(_xml_rect(x0, y0, bar_w, h, accent_rgba, 1))
-        items.append(_xml_text(x0 + 16 + (0 if badge else bar_w), y0 + round(h * (0.48 if badge else 0.3)), (title_text or subtitle_text)[:42], font_family=font_family,
-                               font_size=max(20, round(height * 0.024)), font_weight=700, color_rgba="255,255,255,255", z=3))
+            badge_fs = max(14, round(height * 0.017))
+            badge_pad_x = max(14, round(badge_fs * 0.55))
+            badge_w = min(round(w * 0.65), max(round(badge_fs * 4.5), round(len(badge) * badge_fs * 0.72 + badge_pad_x * 2)))
+            badge_h = max(26, round(badge_fs * 1.55))
+            badge_y = y0 + max(12, round(h * 0.12))
+            items.append(_xml_rect(x0 + pad_x, badge_y, badge_w, badge_h, accent_rgba, 2))
+            items.append(_xml_text(x0 + pad_x + badge_pad_x, badge_y + max(3, round((badge_h - badge_fs) * 0.42)), badge, font_family=font_family, font_size=badge_fs, font_weight=800, color_rgba="255,255,255,255", z=3))
+        items.append(_xml_text(x0 + pad_x, y0 + round(h * (0.54 if badge else 0.30)), (title_text or subtitle_text)[:40], font_family=font_family,
+                               font_size=max(20, round(height * 0.025)), font_weight=700, color_rgba="255,255,255,255", z=4))
 
     elif kind == "numbered_list":
         lines = [x.strip() for x in re.split(r"\n|(?:^|\s)(?=\d{1,2}[.)]\s)", title_text) if x.strip()][:6]
@@ -591,17 +609,25 @@ def parse_motion_graphics_from_brief(brief: str, profile: dict[str, Any], *, tot
             }
         )
 
-    # 5. Callout: "callout: Key takeaway here"
-    m_call = re.search(r"callout\s*(?:graphic|box|card)?\s*(?::|-|saying|reading)?\s*([^,.;\n]{3,48})", text, re.IGNORECASE)
+    # 5. Callout: ONLY extract literal text when the brief supplies an explicit delimiter
+    #    ("callout: Key takeaway here" or "callout saying ..."). Generic requests like
+    #    "add key-point callout graphics throughout the video" are fulfilled from the spoken transcript.
+    m_call = re.search(
+        r"\bcallout(?:\s+(?:graphic|box|card))?\s*(?::|—|saying|reading)\s*\"?([^,.;\n\"]{3,48})\"?",
+        text,
+        re.IGNORECASE,
+    )
     if m_call:
-        planned.append(
-            {
-                "kind": "callout",
-                "badge": "KEY POINT",
-                "title": m_call.group(1).strip(" ,\"'"),
-                "rationale": f"Callout graphic from brief: '{m_call.group(1).strip()}'",
-            }
-        )
+        call_txt = m_call.group(1).strip(" ,\"'-")
+        if call_txt and not re.match(r"^(?:graphics?|cards?|throughout|for|and|with|in|to)\b", call_txt, re.IGNORECASE):
+            planned.append(
+                {
+                    "kind": "callout",
+                    "badge": "KEY POINT",
+                    "title": call_txt,
+                    "rationale": f"Callout graphic from brief: '{call_txt}'",
+                }
+            )
 
     # 6. Animated caption card: "animated caption: Watch this" or "kinetic caption"
     m_acap = re.search(r"(?:animated|kinetic)\s+captions?\s*(?::|-|saying)?\s*([^.;\n]{3,48})?", text, re.IGNORECASE)

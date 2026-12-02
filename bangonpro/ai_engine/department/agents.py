@@ -1084,6 +1084,8 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
     rules = st.profile.get("graphics_rules", {}) or {}
     templates = st.profile.get("graphics_templates", {}) or {}
     title = ctx.options.episode_title or rules.get("title_card_text") or ""
+    if not title and re.search(r"\b(?:opening\s+title|title\s+card|animated\s+title)\b", str(st.instruction or ""), re.IGNORECASE):
+        title = eg.infer_opening_title(st)
     want_title = bool(title and rules.get("enable_title_card", True))
     title_sec = float(min(6.0, max(2.0, float(rules.get("title_card_duration_sec", 3.0)))))
     spec = st.profile["video_spec"]
@@ -1163,25 +1165,31 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
                     "position": "fullscreen", "kdenlive_title_xml": xml},
             confidence=0.8, rationale=f"Full-screen card at {card['start_sec']:.1f}s: the style spends {float(rules.get('fullscreen_card_share', 0.0)):.0%} of the programme on cards",
         )
-        report.append({"graphic_id": cid, "kind": "fullscreen_card", "template": fc_name, "start_sec": card["start_sec"], "duration_sec": card["duration_sec"], "animation": "cut",
-                       "keyframes": None, **eg.validate_graphic(spec=fc_spec, position="center", width=width, height=height, title=card["title"], subtitle=card["subtitle"],
-                                                               duration_sec=card["duration_sec"], min_sec=2.5, max_sec=6.0)})
+        fc_anim = "scale_fade"
+        fc_kf = _add_animation(cid, dur_f, fc_anim, f"full-screen card '{card['title']}'")
+        report.append({"graphic_id": cid, "kind": "fullscreen_card", "template": fc_name, "start_sec": card["start_sec"], "duration_sec": card["duration_sec"], "animation": fc_anim,
+                       "keyframes": fc_kf, **eg.validate_graphic(spec=fc_spec, position="center", width=width, height=height, title=card["title"], subtitle=card["subtitle"],
+                                                               duration_sec=card["duration_sec"], min_sec=2.2, max_sec=6.0)})
     title_added = False
     if want_title:
         t_name, t_spec, _ = eg.get_template(str(templates.get("title_card_template", "episode_opener")), "title_card")
         dur_f = max(4, st.sec_to_frame(title_sec))
+        is_learned_ref = bool((st.profile.get("reference_style") or {}).get("learned"))
+        title_sub = "" if is_learned_ref else str(st.profile.get("display_name", ""))
+        # Place the opening title in the upper safe band on single-camera talking heads so it never covers the speaker's face
+        title_pos = "top_center" if len([a for a in st.media_assets.values() if a.has_video]) <= 1 else "center"
         xml = agq.generate_kdenlive_lower_third_xml(
             title=title,
-            subtitle=str(st.profile.get("display_name", "")),
+            subtitle=title_sub,
             width=width,
             height=height,
             accent_hex=accent,
             duration_frames=dur_f,
-            position="center",
+            position=title_pos,
             font_family=font,
             box_w_frac=float(t_spec["box_w"]),
-            box_h_frac=float(t_spec["box_h"]),
-            title_px_frac=float(t_spec["title_px"]),
+            box_h_frac=min(0.14, float(t_spec["box_h"])) if title_pos == "top_center" else float(t_spec["box_h"]),
+            title_px_frac=min(0.048, float(t_spec["title_px"])) if title_pos == "top_center" else float(t_spec["title_px"]),
             sub_px_frac=float(t_spec["sub_px"]),
         )
         b.add_operation(
@@ -1191,19 +1199,19 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
             in_frame=0,
             out_frame=max(0, dur_f - 1),
             timeline_start=0,
-            params={"clip_kind": "kdenlivetitle", "display_name": f"Title: {title}", "title": title, "subtitle": str(st.profile.get("display_name", "")), "template": str(templates.get("title_card_template", "episode_opener")), "position": "center", "kdenlive_title_xml": xml},
+            params={"clip_kind": "kdenlivetitle", "display_name": f"Title: {title}", "title": title, "subtitle": title_sub, "template": str(templates.get("title_card_template", "episode_opener")), "position": title_pos, "kdenlive_title_xml": xml},
             confidence=0.97,
             rationale=f"Episode title card '{title}' ({templates.get('title_card_template', 'episode_opener')})",
         )
-        kf = _add_animation("title_card_001", dur_f, "scale_fade", f"title card '{title}'")
-        report.append({"graphic_id": "title_card_001", "kind": "title_card", "template": t_name, "start_sec": 0.0, "duration_sec": title_sec, "animation": "scale_fade", "keyframes": kf, **eg.validate_graphic(spec=t_spec, position="center", width=width, height=height, title=title, subtitle=str(st.profile.get("display_name", "")), duration_sec=title_sec, min_sec=2.0, max_sec=6.0)})
+        kf = _add_animation("title_card_001", dur_f, "slide_down" if title_pos == "top_center" else "scale_fade", f"title card '{title}'")
+        report.append({"graphic_id": "title_card_001", "kind": "title_card", "template": t_name, "start_sec": 0.0, "duration_sec": title_sec, "animation": "slide_down" if title_pos == "top_center" else "scale_fade", "keyframes": kf, **eg.validate_graphic(spec=t_spec, position=title_pos, width=width, height=height, title=title, subtitle=title_sub, duration_sec=title_sec, min_sec=2.0, max_sec=6.0)})
         title_added = True
 
     # V1.6 Intelligent Motion Graphics: scoreboards, stats, comparisons, charts, animated captions, callouts, transitions, social CTA
     total_sec = st.rough_cut_shots[-1].timeline_out_sec if st.rough_cut_shots else max((s.end_sec for s in st.transcript_segments), default=0.0)
     requested_mg = mg.parse_motion_graphics_from_brief(str(st.instruction or ""), st.profile, total_sec=total_sec)
-    # V1.8 (T11): lists the speaker says become numbered steps, at the moment they are said (anchored, not slotted)
-    anchored = eg.plan_spoken_lists(st, reserved) if st.transcript_segments else []
+    # V1.8 (T11): lists and key-point callouts from what the speaker actually says (anchored, never from prompt prose)
+    anchored = (eg.plan_spoken_lists(st, reserved) + eg.plan_spoken_callouts(st, reserved)) if st.transcript_segments else []
     placed_mg = anchored + mg.allocate_motion_graphics_slots(requested_mg, occupied=reserved, total_sec=total_sec)
     for idx, item in enumerate(placed_mg, start=1):
         kind = str(item["kind"])

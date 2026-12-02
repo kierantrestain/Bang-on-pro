@@ -167,6 +167,7 @@ public:
     QPair<int, int> getInOut(int sid) const;
     /** @brief Set subtitle style (font, color, etc) */
     void setStyle(const QString &style);
+    bool setStyle(const QString &style, Fun &undo, Fun &redo);
     const QString getStyle() const;
     void subtitleFileFromZone(int in, int out, const QString &outFile);
     /** @brief Edit the subtitle text*/

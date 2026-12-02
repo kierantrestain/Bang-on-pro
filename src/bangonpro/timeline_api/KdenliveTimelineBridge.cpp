@@ -20,6 +20,7 @@
 #include "doc/kdenlivedoc.h"
 #include "effects/effectsrepository.hpp"
 #include "jobs/abstracttask.h"
+#include "effects/effectstack/model/abstracteffectitem.hpp"
 #include "effects/effectstack/model/effectstackmodel.hpp"
 #include "profiles/profilemodel.hpp"
 #include "profiles/profilerepository.hpp"
@@ -592,6 +593,10 @@ void KdenliveTimelineBridge::prepareBatch(const TimelineCommandBatch &batch)
     // the batch fills the current sequence. With an edit already on the timeline nothing changes here.
     m_adoptCurrentSequence = false;
     m_profileBeforeBatch.clear();
+    m_batchWidth = 0;
+    m_batchHeight = 0;
+    m_batchFpsNum = 0;
+    m_batchFpsDen = 1;
     const TimelineOperation *create = nullptr;
     for (const TimelineOperation &op : batch.operations) {
         if (op.type == QStringLiteral("create_sequence")) {
@@ -602,16 +607,21 @@ void KdenliveTimelineBridge::prepareBatch(const TimelineCommandBatch &batch)
     if (create == nullptr || !Core::self() || !Core::self()->currentDoc()) {
         return;
     }
+    m_batchWidth = create->params.value(QStringLiteral("width")).toInt();
+    m_batchHeight = create->params.value(QStringLiteral("height")).toInt();
+    m_batchFpsNum = create->params.value(QStringLiteral("fps_num")).toInt();
+    m_batchFpsDen = qMax(1, create->params.value(QStringLiteral("fps_den")).toInt(1));
+
     const std::shared_ptr<TimelineItemModel> active = resolveTimeline(batch.sequenceId);
     if (!active || active->getClipsCount() > 0) {
         return;
     }
     m_adoptCurrentSequence = true;
 
-    const int wantW = create->params.value(QStringLiteral("width")).toInt();
-    const int wantH = create->params.value(QStringLiteral("height")).toInt();
-    const int wantNum = create->params.value(QStringLiteral("fps_num")).toInt();
-    const int wantDen = qMax(1, create->params.value(QStringLiteral("fps_den")).toInt(1));
+    const int wantW = m_batchWidth;
+    const int wantH = m_batchHeight;
+    const int wantNum = m_batchFpsNum;
+    const int wantDen = m_batchFpsDen;
     const std::unique_ptr<ProfileModel> &current = Core::self()->getCurrentProfile();
     if (wantW <= 0 || wantH <= 0 || wantNum <= 0 || !current) {
         return;
@@ -1422,14 +1432,91 @@ TimelineOperationResult KdenliveTimelineBridge::handleAddEffect(const std::share
         initialParams = op.params.value(QStringLiteral("mlt_params")).toObject(); // the department's parameter key
     }
     if (!initialParams.isEmpty()) {
-        if (auto assetModel = stack->getAssetModelById(effectId)) {
+        // Always configure the newly appended effect (last row) rather than the first matching effectId,
+        // otherwise a second instance of the same service (e.g. two avfilter.compand filters) overwrites
+        // the first instance and leaves the second at Kdenlive's built-in defaults.
+        std::shared_ptr<AssetParameterModel> assetModel;
+        const int rowCount = stack->rowCount();
+        if (rowCount > 0) {
+            assetModel = std::dynamic_pointer_cast<AssetParameterModel>(stack->getEffectStackRow(rowCount - 1));
+        }
+        if (!assetModel) {
+            assetModel = stack->getAssetModelById(effectId);
+        }
+        if (assetModel) {
+            const ProfileModel *projProfile =
+                (Core::self() && Core::self()->getCurrentProfile()) ? Core::self()->getCurrentProfile().get() : nullptr;
+            const int projW = projProfile ? projProfile->width() : 0;
+            const int projH = projProfile ? projProfile->height() : 0;
+            const double projFps = (projProfile && projProfile->frame_rate_den() > 0)
+                                       ? double(projProfile->frame_rate_num()) / double(projProfile->frame_rate_den())
+                                       : 0.0;
+            const double batchFps = (m_batchFpsNum > 0 && m_batchFpsDen > 0) ? double(m_batchFpsNum) / double(m_batchFpsDen) : 0.0;
+
+            auto rescaleQtBlendRect = [&](const QString &rectVal) -> QString {
+                if (m_batchWidth <= 0 || m_batchHeight <= 0 || projW <= 0 || projH <= 0) {
+                    return rectVal;
+                }
+                const bool scaleGeom = (m_batchWidth != projW || m_batchHeight != projH);
+                const bool scaleTime = (batchFps > 0.0 && projFps > 0.0 && std::abs(batchFps - projFps) > 1e-3);
+                if (!scaleGeom && !scaleTime) {
+                    return rectVal;
+                }
+                const double sx = double(projW) / double(m_batchWidth);
+                const double sy = double(projH) / double(m_batchHeight);
+                const double sf = scaleTime ? (projFps / batchFps) : 1.0;
+                const QStringList segs = rectVal.split(QLatin1Char(';'), Qt::SkipEmptyParts);
+                QStringList outSegs;
+                outSegs.reserve(segs.size());
+                for (const QString &seg : segs) {
+                    const int eq = seg.indexOf(QLatin1Char('='));
+                    QString prefix;
+                    QString body = seg.trimmed();
+                    if (eq > 0) {
+                        bool okF = false;
+                        const int fNum = seg.left(eq).trimmed().toInt(&okF);
+                        prefix = okF ? QString::number(int(std::llround(double(fNum) * sf))) + QLatin1Char('=') : seg.left(eq + 1);
+                        body = seg.mid(eq + 1).trimmed();
+                    }
+                    const QStringList parts = body.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+                    if (parts.size() >= 4 && !parts.at(0).endsWith(QLatin1Char('%'))) {
+                        bool ok0 = false, ok1 = false, ok2 = false, ok3 = false;
+                        const double x = parts.at(0).toDouble(&ok0);
+                        const double y = parts.at(1).toDouble(&ok1);
+                        const double w = parts.at(2).toDouble(&ok2);
+                        const double h = parts.at(3).toDouble(&ok3);
+                        if (ok0 && ok1 && ok2 && ok3) {
+                            QStringList rebuilt;
+                            rebuilt << QString::number(int(std::llround(x * sx)))
+                                    << QString::number(int(std::llround(y * sy)))
+                                    << QString::number(qMax(1, int(std::llround(w * sx))))
+                                    << QString::number(qMax(1, int(std::llround(h * sy))));
+                            for (int pi = 4; pi < parts.size(); ++pi) {
+                                rebuilt << parts.at(pi);
+                            }
+                            outSegs << (prefix + rebuilt.join(QLatin1Char(' ')));
+                            continue;
+                        }
+                    }
+                    outSegs << seg;
+                }
+                return outSegs.join(QLatin1Char(';'));
+            };
+
             for (auto it = initialParams.constBegin(); it != initialParams.constEnd(); ++it) {
                 QString paramKey = it.key();
-                if ((effectId == QLatin1String("avfilter.highpass") || effectId == QLatin1String("avfilter.lowpass")) &&
-                    paramKey == QLatin1String("av.frequency")) {
-                    paramKey = QStringLiteral("av.f");
+                QString paramVal = jsonValueToParamString(it.value());
+                if (effectId == QLatin1String("avfilter.highpass") || effectId == QLatin1String("avfilter.lowpass")) {
+                    if (paramKey == QLatin1String("av.frequency") || paramKey == QLatin1String("av.f")) {
+                        assetModel->setParameter(QStringLiteral("av.f"), paramVal, true);
+                        assetModel->setParameter(QStringLiteral("av.frequency"), paramVal, true);
+                        continue;
+                    }
                 }
-                assetModel->setParameter(paramKey, jsonValueToParamString(it.value()), true);
+                if (effectId == QLatin1String("qtblend") && paramKey == QLatin1String("rect")) {
+                    paramVal = rescaleQtBlendRect(paramVal);
+                }
+                assetModel->setParameter(paramKey, paramVal, true);
             }
         }
     }
@@ -1637,6 +1724,22 @@ TimelineOperationResult KdenliveTimelineBridge::handleAddCaption(const std::shar
     if (!subModel) {
         res.message = QStringLiteral("Failed to obtain Kdenlive SubtitleModel");
         return res;
+    }
+
+    // Apply crisp broadcast/YouTube ASS styling to Kdenlive's subtitle filter once per track (undo-safe),
+    // replacing libass's tiny unstyled default font. (libass treats .srt PlayResY as 288, so FontSize=17
+    // renders at ~6% of frame height cleanly across both 1080p and 4K.)
+    if (subModel->getStyle().trimmed().isEmpty()) {
+        const QJsonObject styleObj = op.params.value(QStringLiteral("caption_style")).toObject();
+        const QString fontName = styleObj.value(QStringLiteral("font_family")).toString(QStringLiteral("DejaVu Sans"));
+        const QString alignStr = styleObj.value(QStringLiteral("alignment")).toString(QStringLiteral("bottom_center"));
+        const int alignCode = (alignStr == QLatin1String("top_center")) ? 8 : (alignStr == QLatin1String("middle_center") ? 5 : 2);
+        const QString forceStyle = QStringLiteral(
+                                       "FontName=%1,FontSize=17,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00121212,"
+                                       "BackColour=&HA0000000,BorderStyle=1,Outline=2.0,Shadow=1.0,Alignment=%2,MarginV=22")
+                                       .arg(fontName)
+                                       .arg(alignCode);
+        subModel->setStyle(forceStyle, m_txUndo, m_txRedo);
     }
 
     const double fps = Core::self()->getCurrentFps() > 0.0 ? Core::self()->getCurrentFps() : 25.0;

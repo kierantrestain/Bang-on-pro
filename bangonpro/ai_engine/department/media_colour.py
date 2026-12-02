@@ -150,11 +150,12 @@ def plan_colour(st: Any, video: dict[str, Any]) -> dict[str, Any]:
     match_ref_look = bool(cr.get("match_reference_look", False))
     if rules["correct_exposure"] and rl > 0:
         if match_ref_look and abs(rl - rules["target_luma"]) > 0.03:
-            exposure = min(1.35, max(0.75, rules["target_luma"] / rl))
+            # Keep highlight & face exposure natural (never crush bright talking-head video into dark mud)
+            exposure = min(1.22, max(0.94, rules["target_luma"] / rl))
         elif rl < rules["min_luma"]:
             exposure = min(1.5, rules["target_luma"] / rl)
         elif rl > rules["max_luma"]:
-            exposure = max(0.7, rules["target_luma"] / rl)
+            exposure = max(0.88, rules["target_luma"] / rl)
     style_tint = np.ones(3)
     raw_tint = cr.get("style_tint_rgb")
     if match_ref_look and isinstance(raw_tint, (list, tuple)) and len(raw_tint) == 3:

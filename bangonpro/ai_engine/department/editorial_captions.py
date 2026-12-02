@@ -47,7 +47,7 @@ def caption_rules(profile: dict[str, Any]) -> dict[str, Any]:
     style = dict(get_effective_profile_settings(profile)["caption_style"])
     fps = float(profile["video_spec"]["fps_num"]) / float(profile["video_spec"]["fps_den"]) if profile.get("video_spec") else 25.0
     return {
-        "max_chars_per_line": int(style.get("max_chars_per_line", 42)),
+        "max_chars_per_line": min(36, int(style.get("max_chars_per_line", 36))),
         "max_lines": int(style.get("max_lines", 2)),
         "max_chars_per_sec": float(style.get("max_chars_per_sec", 20.0)),
         "min_duration_sec": float(style.get("min_duration_sec", 1.0)),

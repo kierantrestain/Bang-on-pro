@@ -100,6 +100,10 @@ private:
     // if the batch rolls back.
     bool m_adoptCurrentSequence = false;
     QString m_profileBeforeBatch;
+    int m_batchWidth = 0;
+    int m_batchHeight = 0;
+    int m_batchFpsNum = 0;
+    int m_batchFpsDen = 1;
     Fun m_txUndo;
     Fun m_txRedo;
 

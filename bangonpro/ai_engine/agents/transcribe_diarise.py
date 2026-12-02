@@ -1257,6 +1257,10 @@ def run_transcribe_diarise_agent(
         seg_quality = "neural_asr" if seg_is_neural else "vad_speech_segments_only"
         confidence = sp["confidence"]
         if not seg_is_neural:
+            if asr_report.is_neural_inference:
+                # Neural ASR is active and returned no spoken words for this short VAD energy burst
+                # (breath, lip smack, room thump). Skip it rather than injecting a fake placeholder.
+                continue
             # Honest VAD-only speech segment marker — NEVER fabricated spoken words!
             dur = end_sec - start_sec
             if sp["is_overlap"] and len(sp["overlap_speakers"]) >= 2:

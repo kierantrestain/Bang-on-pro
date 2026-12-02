@@ -266,15 +266,51 @@ def colour_from_visual_analysis(ctx: Any, video: dict[str, Any]) -> Any:
         if cr.get("match_reference_look"):
             st_con = float(cr.get("style_contrast", 1.0) or 1.0)
             st_sat = float(cr.get("style_saturation", 1.0) or 1.0)
-            if abs(st_con - 1.0) > 0.04 or abs(st_sat - 1.0) > 0.04:
-                eq_props = {"av.contrast": round(min(1.5, max(0.7, st_con)), 3), "av.saturation": round(min(1.6, max(0.6, st_sat)), 3)}
+            treatment = str(cr.get("treatment") or "editorial").lower()
+            ref_luma = float((plan["camera_stats"].get(ref) or {}).get("luma", 0.45))
+            tgt_luma = float(cr.get("target_luma", 0.45) or 0.45)
+            luma_gap = ref_luma - tgt_luma  # positive when source is much brighter/milkier than reference
+
+            # Sculpt crisp shadow depth, clean contrast, and natural saturation while keeping skin tones
+            # bright and neutral (never dropping green gamma below red/blue which causes magenta casts).
+            eq_contrast = min(1.22, max(0.88, st_con + (0.06 if luma_gap > 0.15 else 0.03)))
+            eq_sat = min(1.22, max(0.80, st_sat + (0.06 if luma_gap > 0.15 else 0.03)))
+            eq_gamma = 1.0
+            eq_bright = 0.0
+            if luma_gap > 0.12:
+                eq_gamma = round(max(0.89, 1.0 - min(0.11, luma_gap * 0.22)), 3)
+                eq_bright = round(-min(0.025, luma_gap * 0.05), 3)
+            elif luma_gap < -0.12:
+                eq_gamma = round(min(1.12, 1.0 + min(0.12, abs(luma_gap) * 0.25)), 3)
+
+            eq_props: dict[str, float] = {
+                "av.contrast": round(eq_contrast, 3),
+                "av.saturation": round(eq_sat, 3),
+                "av.gamma": eq_gamma,
+                "av.brightness": eq_bright,
+            }
+            # Gentle balanced editorial colour split (keeps green anchored to prevent magenta/green cast)
+            if "cool" in treatment:
+                eq_props["av.gamma_r"] = round(max(0.88, eq_gamma * 0.99), 3)
+                eq_props["av.gamma_g"] = round(eq_gamma, 3)
+                eq_props["av.gamma_b"] = round(min(1.08, eq_gamma * 1.02), 3)
+            elif "warm" in treatment:
+                eq_props["av.gamma_r"] = round(min(1.08, eq_gamma * 1.02), 3)
+                eq_props["av.gamma_g"] = round(eq_gamma, 3)
+                eq_props["av.gamma_b"] = round(max(0.88, eq_gamma * 0.98), 3)
+
+            if (
+                abs(eq_props["av.contrast"] - 1.0) > 0.03
+                or abs(eq_props["av.saturation"] - 1.0) > 0.03
+                or abs(eq_props["av.gamma"] - 1.0) > 0.02
+            ):
                 b.add_operation(
                     "add_effect",
                     clip_id=clip_id,
                     track_id="V1",
                     params={"effect_id": "avfilter.eq", "mlt_service": "avfilter.eq", "kdenlive_id": "avfilter.eq", "parameters": eq_props, "properties": eq_props, "agent_id": "colourist"},
                     confidence=0.88,
-                    rationale=f"Reference style look ({cr.get('treatment', 'custom')}): contrast {eq_props['av.contrast']:.2f}, saturation {eq_props['av.saturation']:.2f}",
+                    rationale=f"Reference style grade ({treatment}): contrast {eq_props['av.contrast']:.2f}, saturation {eq_props['av.saturation']:.2f}, gamma {eq_props['av.gamma']:.2f}",
                 )
         if lut_ok:
             b.add_operation(

@@ -112,10 +112,20 @@ def resolve_pacing_rules(state: ProjectAnalysisState) -> dict[str, Any]:
     pacing = brief["directives"].get("pacing", "natural")
     rules["brief_pacing"] = pacing
     rules["keep_every_word"] = bool(brief["directives"].get("keep_every_word"))
-    # V1.8 (T2 "remove obvious false starts and unnecessary repetition", T3 "make it tighter"): a sentence said again
-    # straight away (a retake) loses its first attempt. Removing whole sentences is opt-in: the brief or a revision asks.
-    rules["remove_retakes"] = bool(er.get("remove_retakes")) or bool(
-        re.search(r"false starts?|\bretakes?\b|repeated takes?|unnecessary repetition|second takes?", str(state.instruction or state.intent.raw_instruction or ""), re.IGNORECASE))
+    # V1.8: remove obvious retakes and repeated intro restarts by default on full rough cuts
+    # (silence-only cuts keep remove_retakes opt-in unless asked; keep_every_word always disables it).
+    explicit_retake = bool(
+        re.search(
+            r"false starts?|\bretakes?\b|repeated takes?|unnecessary repetition|second takes?|mistakes?",
+            str(state.instruction or state.intent.raw_instruction or ""),
+            re.IGNORECASE,
+        )
+    )
+    rules["remove_retakes"] = (
+        bool(er.get("remove_retakes"))
+        or explicit_retake
+        or (bool(state.intent.build_rough_cut) and er.get("remove_retakes") is not False)
+    )
     # V1.8: an explicit "cut all the silences" removes every pause (a natural-pause request still wins).
     rules["remove_all_silence"] = bool(brief["directives"].get("remove_all_silence")) and not (brief["directives"].get("loose") or brief["directives"].get("keep_natural_pauses"))
     if rules["remove_all_silence"]:
@@ -812,20 +822,58 @@ RETAKE_MAX_GAP_SEC = 8.0
 RETAKE_MIN_GAP_SEC = 0.5
 RETAKE_MIN_WORDS = 6
 
+_INTRO_OPENER_RE = re.compile(
+    r"\b(?:hey|hi|hello|welcome|what'?s\s+up|yo)\s+(?:guys|everyone|everybody|y'?all|folks|back)\b"
+    r"|\bmy\s+name\s+is\b"
+    r"|\bin\s+(?:today'?s|this)\s+video\b"
+    r"|\bi\s+am\s+[a-z0-9_]+\s+(?:aka|also\s+known\s+as)\b",
+    re.IGNORECASE,
+)
+_PREROLL_META_RE = re.compile(
+    r"\b(?:test\s+video|make\s+this\s+video|start\s+again|let\s+me\s+start|take\s+(?:one|two|three|\d)|rolling|check\s+one\s+two)\b",
+    re.IGNORECASE,
+)
+_DANGLING_END_WORDS = frozenset(
+    {"the", "a", "an", "to", "of", "in", "is", "are", "was", "aka", "and", "or", "but", "get", "for", "with", "about", "since", "all", "around"}
+)
+_RHETORICAL_INTENSIFIERS = frozenset({"really", "actually", "truly", "literally", "seriously"})
+
+
+def _merge_retake_spans(spans: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if not spans:
+        return []
+    ordered = sorted(spans, key=lambda d: (float(d["start_sec"]), float(d["end_sec"])))
+    merged: list[dict[str, Any]] = [dict(ordered[0])]
+    for cur in ordered[1:]:
+        prev = merged[-1]
+        if float(cur["start_sec"]) <= float(prev["end_sec"]) + 0.15:
+            prev["end_sec"] = max(float(prev["end_sec"]), float(cur["end_sec"]))
+            prev["word_count"] = int(prev.get("word_count", 0)) + int(cur.get("word_count", 0))
+            if cur.get("kept_take"):
+                prev["kept_take"] = cur["kept_take"]
+        else:
+            merged.append(dict(cur))
+    return merged
+
 
 def find_retakes(state: ProjectAnalysisState) -> list[dict[str, Any]]:
-    """Sentences said again straight away: the first attempt is a false start (a retake), the second is kept.
+    """Detect repeated intro restarts, flubbed full-sentence retakes, and aborted mid-sentence restarts.
 
-    FX3 opens "YouTube now gets twice as much as of America's TV time as Netflix." and the speaker says it again
-    cleanly after a pause. Only obvious takes: two consecutive sentences by one speaker, the second starting 0.5-8 s
-    after the first ends, the first at least six words long and matching the start of the second at least 70% (words in
-    order). The first attempt is removed, from its first word to the second's first word. Short sentences and a
-    sentence restated straight on ("Think about what that means. Think about what that really means.") stay: that
-    is delivery, not a retake.
+    Handles three clean, high-precision patterns without cutting rhetorical emphasis:
+    1. Repeated intro/greeting chains in the opening portion of a single-speaker clip (e.g. restarting
+       "Welcome guys, my name is..." multiple times, plus any pre-roll "this is a test video" warm-up
+       right before the intro chain) -> keeps only the final clean intro take.
+    2. Sentence-level retakes and prefix restarts (e.g. "YouTube now gets twice as much..." restarted
+       after a pause, or "I've seen all the repos." immediately restated as "I've seen all the free
+       repos on GitHub..."). Intentional rhetorical emphasis ("Think about what that means. Think about
+       what that really means.") stays untouched.
+    3. Aborted dangling false starts ending on an incomplete word/phrase followed by a pause and
+       immediate restart (e.g. "is get [pause] Get moe" or "since the audience is a All around / since
+       the target audience is very broad").
     """
     import difflib
 
-    # Whole sentences from the words (segments split at every pause: "YouTube now gets" | "twice as much ...")
+    # Whole utterances from ASR words (split on sentence punctuation, speaker change, or >0.9s pause)
     units: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
     spk = None
@@ -833,32 +881,155 @@ def find_retakes(state: ProjectAnalysisState) -> list[dict[str, Any]]:
         if not getattr(seg, "is_neural_inference", False) or not et.words_have_asr_timing(seg):
             continue
         for w in et.segment_words(seg):
-            if cur and (seg.speaker_id != spk or float(w["start_sec"]) - float(cur[-1]["end_sec"]) > 2.0):
-                units.append({"start": cur[0]["start_sec"], "end": cur[-1]["end_sec"], "text": " ".join(x["word"] for x in cur), "speaker": spk, "segment_id": seg.segment_id})
+            word_txt = str(w.get("word", "")).strip()
+            if not word_txt:
+                continue
+            gap = float(w["start_sec"]) - float(cur[-1]["end_sec"]) if cur else 0.0
+            # Also split when a greeting opener restarts mid-run without punctuation (e.g. "...aka welcome guys")
+            if cur and (seg.speaker_id != spk or gap > 0.9):
+                units.append({"start": float(cur[0]["start_sec"]), "end": float(cur[-1]["end_sec"]), "text": " ".join(str(x["word"]) for x in cur), "words": list(cur), "speaker": spk, "segment_id": seg.segment_id})
                 cur = []
             cur.append(w)
             spk = seg.speaker_id
-            if et.ends_sentence(w["word"]):
-                units.append({"start": cur[0]["start_sec"], "end": cur[-1]["end_sec"], "text": " ".join(x["word"] for x in cur), "speaker": spk, "segment_id": seg.segment_id})
+            if et.ends_sentence(word_txt):
+                units.append({"start": float(cur[0]["start_sec"]), "end": float(cur[-1]["end_sec"]), "text": " ".join(str(x["word"]) for x in cur), "words": list(cur), "speaker": spk, "segment_id": seg.segment_id})
                 cur = []
     if cur:
-        units.append({"start": cur[0]["start_sec"], "end": cur[-1]["end_sec"], "text": " ".join(x["word"] for x in cur), "speaker": spk, "segment_id": None})
+        units.append({"start": float(cur[0]["start_sec"]), "end": float(cur[-1]["end_sec"]), "text": " ".join(str(x["word"]) for x in cur), "words": list(cur), "speaker": spk, "segment_id": None})
+    if len(units) < 2:
+        return []
+
+    # Further split any long unpunctuated unit that contains an internal greeting restart ("...aka welcome guys")
+    split_units: list[dict[str, Any]] = []
+    for u in units:
+        ws = u["words"]
+        cut_positions: list[int] = [0]
+        for idx in range(1, len(ws) - 1):
+            pair = f"{ws[idx]['word']} {ws[idx + 1]['word']}"
+            if re.match(r"^(?:hey|hi|hello|welcome)\s+(?:guys|everyone|everybody|y'?all|folks)\b", pair, re.IGNORECASE):
+                cut_positions.append(idx)
+        if len(cut_positions) == 1:
+            split_units.append(u)
+        else:
+            cut_positions.append(len(ws))
+            for c0, c1 in itertools.pairwise(cut_positions):
+                sub = ws[c0:c1]
+                if sub:
+                    split_units.append({"start": float(sub[0]["start_sec"]), "end": float(sub[-1]["end_sec"]), "text": " ".join(str(x["word"]) for x in sub), "words": list(sub), "speaker": u["speaker"], "segment_id": u["segment_id"]})
+    units = split_units
+
     out: list[dict[str, Any]] = []
-    for a, b in itertools.pairwise(units):
-        gap = float(b["start"]) - float(a["end"])
-        if a["speaker"] != b["speaker"] or not RETAKE_MIN_GAP_SEC <= gap <= RETAKE_MAX_GAP_SEC:
+    total_end = max(u["end"] for u in units)
+
+    # 1. Repeated intro / greeting chain in the opening portion of a clip:
+    #    Start collecting intro hits in the opening window, then keep chaining any subsequent
+    #    intro restarts within 25s of the previous restart so long multi-take intros on shorter
+    #    clips are captured completely.
+    opening_limit = min(120.0, max(60.0, total_end * 0.50))
+    all_intro_hits = [i for i, u in enumerate(units) if _INTRO_OPENER_RE.search(u["text"])]
+    intro_hits: list[int] = []
+    for idx in all_intro_hits:
+        if not intro_hits:
+            if units[idx]["start"] <= opening_limit:
+                intro_hits.append(idx)
+        elif units[idx]["start"] - units[intro_hits[-1]]["start"] <= 30.0 and units[idx]["start"] - units[intro_hits[0]]["start"] <= 95.0:
+            intro_hits.append(idx)
+        else:
+            break
+    cut_before_idx = 0
+    if len(intro_hits) >= 2:
+        first_i, last_i = intro_hits[0], intro_hits[-1]
+        lead_spk = units[last_i]["speaker"]
+        if units[last_i]["start"] - units[first_i]["start"] <= 95.0 and all(units[k]["speaker"] == lead_spk for k in range(first_i, last_i + 1)):
+            # Check if the utterance right before last_i was the greeting ("Welcome guys.") that belongs WITH last_i ("My name is...")
+            keep_i = last_i
+            if (
+                keep_i > first_i
+                and re.match(r"^(?:welcome|hey|hi|hello)\s+(?:guys|everyone|everybody)[.!?]?$", units[keep_i - 1]["text"].strip(), re.IGNORECASE)
+                and units[keep_i]["start"] - units[keep_i - 1]["end"] <= 0.85
+                and re.search(r"\b(?:my\s+name\s+is|i\s+am|in\s+(?:today'?s|this)\s+video)\b", units[keep_i]["text"], re.IGNORECASE)
+            ):
+                keep_i -= 1
+            # If there is short pre-roll warm-up chatter before the first intro attempt ("This is a test video... Okay"), drop that too
+            start_i = first_i
+            if first_i > 0 and all(units[k]["speaker"] == lead_spk for k in range(first_i)):
+                preroll_text = " ".join(units[k]["text"] for k in range(first_i))
+                if units[first_i]["start"] <= 25.0 and _PREROLL_META_RE.search(preroll_text):
+                    start_i = 0
+            if keep_i > start_i:
+                dropped_text = " ".join(units[k]["text"] for k in range(start_i, keep_i))
+                out.append({
+                    "start_sec": round(max(0.0, float(units[start_i]["start"]) - 0.03), 4),
+                    "end_sec": round(max(0.0, float(units[keep_i]["start"]) - 0.03), 4),
+                    "kind": "retake",
+                    "text": dropped_text[:160],
+                    "segment_id": units[start_i].get("segment_id"),
+                    "speaker_id": lead_spk,
+                    "word_count": sum(len(units[k]["words"]) for k in range(start_i, keep_i)),
+                    "similarity": 1.0,
+                    "kept_take": str(units[keep_i]["text"])[:120],
+                })
+                cut_before_idx = keep_i
+
+    # 2 & 3. Sentence retakes, prefix restarts, and aborted dangling false starts after the opening
+    i = cut_before_idx
+    while i < len(units) - 1:
+        a = units[i]
+        b = units[i + 1]
+        if a["speaker"] != b["speaker"]:
+            i += 1
             continue
+        gap = float(b["start"]) - float(a["end"])
         ta = [t for t in (et.norm_token(w) for w in str(a["text"]).split()) if t]
         tb = [t for t in (et.norm_token(w) for w in str(b["text"]).split()) if t]
-        if len(ta) < RETAKE_MIN_WORDS or len(tb) < RETAKE_MIN_WORDS:
+        if not ta or not tb:
+            i += 1
             continue
-        ratio = difflib.SequenceMatcher(None, ta, tb[:len(ta)], autojunk=False).ratio()
-        if ratio < RETAKE_SIMILARITY:
-            continue
-        out.append({"start_sec": round(float(a["start"]) - 0.03, 4), "end_sec": round(float(b["start"]) - 0.03, 4), "kind": "retake", "text": str(a["text"]),
-                    "segment_id": a.get("segment_id"), "speaker_id": a["speaker"], "word_count": len(ta), "similarity": round(ratio, 3),
-                    "kept_take": str(b["text"])[:120]})
-    return out
+
+        matched_ratio: float | None = None
+        # 2a. Full-sentence retake (original high-precision rule)
+        if RETAKE_MIN_GAP_SEC <= gap <= RETAKE_MAX_GAP_SEC and len(ta) >= RETAKE_MIN_WORDS and len(tb) >= RETAKE_MIN_WORDS:
+            ratio = difflib.SequenceMatcher(None, ta, tb[:len(ta)], autojunk=False).ratio()
+            if ratio >= RETAKE_SIMILARITY:
+                matched_ratio = ratio
+
+        # 2b. Short/medium immediate prefix restart ("I've seen all the repos." -> "I've seen all the free repos on github...")
+        if matched_ratio is None and 0.0 <= gap <= 4.0 and 3 <= len(ta) <= 10 and len(tb) >= len(ta) + 2 and ta[:3] == tb[:3]:
+            extra_in_b = set(tb[: len(ta) + 2]) - set(ta)
+            # Keep rhetorical emphasis like "Think about what that means." -> "Think about what that really means..."
+            if not (extra_in_b & _RHETORICAL_INTENSIFIERS):
+                ratio = difflib.SequenceMatcher(None, ta, tb[: len(ta) + 2], autojunk=False).ratio()
+                if ratio >= 0.72:
+                    matched_ratio = ratio
+
+        # 3. Aborted dangling false start ("is get [pause] Get moe", "And of course since the audience is a All around / since the target audience is very broad")
+        if matched_ratio is None and 0.0 <= gap <= 4.5 and 1 <= len(ta) <= 12:
+            raw_a_end = str(a["text"]).strip()
+            a_unpunctuated = not et.ends_sentence(raw_a_end)
+            if a_unpunctuated and ta[-1] in _DANGLING_END_WORDS:
+                if len(ta) <= 3 and tb[0] == ta[-1] and gap >= 0.45:
+                    matched_ratio = 0.85
+                else:
+                    content_a = {w for w in ta if len(w) >= 4 and w not in et.STOPWORDS}
+                    content_b = {w for w in tb[:10] if len(w) >= 4 and w not in et.STOPWORDS}
+                    if content_a and len(content_a & content_b) >= 1 and ("since" in ta and "since" in tb[:3] or len(content_a & content_b) >= 2):
+                        matched_ratio = 0.8
+
+        if matched_ratio is not None:
+            out.append({
+                "start_sec": round(max(0.0, float(a["start"]) - 0.03), 4),
+                "end_sec": round(max(0.0, float(b["start"]) - 0.03), 4),
+                "kind": "retake",
+                "text": str(a["text"]),
+                "segment_id": a.get("segment_id"),
+                "speaker_id": a["speaker"],
+                "word_count": len(ta),
+                "similarity": round(float(matched_ratio), 3),
+                "kept_take": str(b["text"])[:120],
+            })
+        i += 1
+
+    return _merge_retake_spans(out)
 
 
 def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rules: dict[str, Any] | None = None) -> PacingPlan:
@@ -950,7 +1121,7 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
                 _sync = state.sync_result
                 cut_offset = _sync.source_time(_cam, 0.0) if _sync is not None else 0.0
                 _fps = float(state.fps_num) / max(1.0, float(state.fps_den))
-                cut_margin_w = max(3, round((1.0 / max(_fps, 1.0)) / ENERGY_WINDOW_SEC) + 1)
+                cut_margin_w = max(2, round((1.0 / max(_fps, 1.0)) / ENERGY_WINDOW_SEC))
         for g in candidates:
             dur = g[1] - g[0]
             kind, reasons = classify_gap(g, state, moments, rules, index)

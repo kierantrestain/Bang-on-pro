@@ -108,6 +108,35 @@ void SubtitleModel::setStyle(const QString &style)
     pCore->pushUndo(undo, redo, i18n("Edit subtitle style"));
 }
 
+bool SubtitleModel::setStyle(const QString &style, Fun &undo, Fun &redo)
+{
+    if (!m_subtitleFilter) {
+        return false;
+    }
+    const QString oldStyle = m_subtitleFilter->get("av.force_style");
+    Fun local_redo = [this, style]() {
+        if (!m_subtitleFilter) {
+            return false;
+        }
+        m_subtitleFilter->set("av.force_style", style.toUtf8().constData());
+        pCore->refreshProjectMonitorOnce();
+        return true;
+    };
+    Fun local_undo = [this, oldStyle]() {
+        if (!m_subtitleFilter) {
+            return false;
+        }
+        m_subtitleFilter->set("av.force_style", oldStyle.toUtf8().constData());
+        pCore->refreshProjectMonitorOnce();
+        return true;
+    };
+    if (!local_redo()) {
+        return false;
+    }
+    UPDATE_UNDO_REDO_NOLOCK(local_redo, local_undo, undo, redo);
+    return true;
+}
+
 const QString SubtitleModel::getStyle() const
 {
     const QString style = m_subtitleFilter->get("av.force_style");

@@ -1653,7 +1653,13 @@ QString sequenceName(const QUuid &uuid)
 
 bool isQcMarker(const TimelineOperation &op)
 {
-    return op.type == QLatin1String("add_marker") && op.params.value(QStringLiteral("category")).toString().startsWith(QLatin1String("qc"));
+    if (op.type != QLatin1String("add_marker")) {
+        return false;
+    }
+    const QString cat = op.params.value(QStringLiteral("category")).toString().trimmed().toLower();
+    // Hide both QC and review/ASR-confidence markers when "Show quality-check markers on the timeline" is unchecked.
+    return cat.startsWith(QLatin1String("qc")) || cat == QLatin1String("review") || cat == QLatin1String("editorial_review") ||
+           cat == QLatin1String("warning");
 }
 } // namespace
 

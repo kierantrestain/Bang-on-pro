@@ -136,95 +136,111 @@ def build_audio_restoration_chain(
         )
     ]
 
-    if enable_denoise:
-        if rnnoise_model_path and Path(rnnoise_model_path).is_file():
-            model_abs = str(Path(rnnoise_model_path).resolve())
-            filters.append(
-                AudioFilterSpec(
-                    filter_id=f"flt_{track_slug}_rnnoise",
-                    mlt_service="avfilter.arnndn",
-                    mlt_params={"av.model": model_abs},
-                    ffmpeg_filter=f"arnndn=m='{model_abs}'",
-                    track_id=target_track_id,
-                    enabled=True,
-                    rationale="Apply RNNoise neural voice denoiser using configured model",
-                )
-            )
-        else:
-            filters.append(
-                AudioFilterSpec(
-                    filter_id=f"flt_{track_slug}_denoise",
-                    # V1.2: spectral avfilter.afftdn is excluded by Kdenlive and avfilter.afwtdn buffers frames
-                    # (MLT "Unexpected return format"). Without an RNNoise model we use a frame-accurate
-                    # downward expander (avfilter.compand) that lowers the room-noise floor between words.
-                    mlt_service="avfilter.compand",
-                    mlt_params={
-                        "av.attacks": 0.005,
-                        "av.decays": 0.25,
-                        "av.points": "-90/-110|-55/-75|-45/-45|0/0",
-                        "av.soft-knee": 6.0,
-                        "av.gain": 0.0,
-                    },
-                    ffmpeg_filter="compand=attacks=0.005:decays=0.25:points=-90/-110|-55/-75|-45/-45|0/0:soft-knee=6",
-                    track_id=target_track_id,
-                    enabled=True,
-                    rationale="Reduce room-noise floor between words with a downward expander (non-neural; configure an RNNoise model for neural denoise)",
-                )
-            )
-
-    if enable_compressor and measured and measured.get("compressor_points"):
-        pts = str(measured["compressor_points"])
-        gain = float(measured.get("compressor_gain_db", 0.0))
+    used_rnnoise = False
+    if enable_denoise and rnnoise_model_path and Path(rnnoise_model_path).is_file():
+        model_abs = str(Path(rnnoise_model_path).resolve())
         filters.append(
             AudioFilterSpec(
-                filter_id=f"flt_{track_slug}_compressor",
-                mlt_service="avfilter.compand",
-                mlt_params={"av.attacks": 0.01, "av.decays": 0.15, "av.points": pts, "av.soft-knee": 6.0, "av.gain": gain},
-                ffmpeg_filter=f"compand=attacks=0.01:decays=0.15:points={pts}:soft-knee=6:gain={gain:g}",
+                filter_id=f"flt_{track_slug}_rnnoise",
+                mlt_service="avfilter.arnndn",
+                mlt_params={"av.model": model_abs},
+                ffmpeg_filter=f"arnndn=m='{model_abs}'",
                 track_id=target_track_id,
                 enabled=True,
-                rationale=str(measured.get("compressor_rationale") or "Measured dialogue compression"),
+                rationale="Apply RNNoise neural voice denoiser using configured model",
             )
         )
-    elif enable_compressor:
+        used_rnnoise = True
+
+    # Combine downward noise-floor expansion (when no RNNoise model) and dialogue compression into a
+    # SINGLE avfilter.compand stage so there is never a duplicate avfilter.compand on the same track
+    # (preventing stacked dynamics artifacts and Kdenlive duplicate-effect-ID collisions).
+    if enable_compressor or (enable_denoise and not used_rnnoise):
+        expander_prefix = "-90/-105|-58/-68|-48/-48" if (enable_denoise and not used_rnnoise) else "-80/-80"
+        if enable_compressor and measured and measured.get("compressor_points"):
+            raw_pts = str(measured["compressor_points"])
+            # Keep only knee/compression points above -45 dB when prepending the noise-floor expander
+            if enable_denoise and not used_rnnoise:
+                kept_pts = []
+                for pair in raw_pts.split("|"):
+                    try:
+                        in_db = float(pair.split("/")[0])
+                    except (ValueError, IndexError):
+                        continue
+                    if in_db > -45.0:
+                        kept_pts.append(pair)
+                pts = "|".join([expander_prefix, *kept_pts]) if kept_pts else f"{expander_prefix}|-24/-24|0/-16"
+            else:
+                pts = raw_pts
+            gain = min(2.0, max(-3.0, float(measured.get("compressor_gain_db", 0.0))))
+            comp_rationale = str(measured.get("compressor_rationale") or "Measured dialogue dynamics & noise-floor cleanup")
+        elif enable_compressor:
+            pts = f"{expander_prefix}|-24/-24|0/-16"
+            gain = 0.0
+            comp_rationale = "Smooth vocal dynamics (3:1 above -24 dBFS) with gentle noise-floor expansion"
+        else:
+            pts = "-90/-105|-58/-68|-48/-48|0/0"
+            gain = 0.0
+            comp_rationale = "Reduce room-noise floor between words with a gentle downward expander"
+
         filters.append(
             AudioFilterSpec(
-                filter_id=f"flt_{track_slug}_compressor",
-                # V1.2: avfilter.acompressor is excluded by Kdenlive; avfilter.compand is supported & editable.
-                # ~3:1 above -24 dBFS with +3 dB makeup, 10 ms attack / 120 ms release.
+                filter_id=f"flt_{track_slug}_denoise_compressor" if (enable_denoise and not used_rnnoise) else f"flt_{track_slug}_compressor",
                 mlt_service="avfilter.compand",
                 mlt_params={
                     "av.attacks": 0.01,
-                    "av.decays": 0.12,
-                    "av.points": "-80/-80|-24/-24|0/-16",
+                    "av.decays": 0.18,
+                    "av.points": pts,
                     "av.soft-knee": 6.0,
-                    "av.gain": 3.0,
+                    "av.gain": gain,
                 },
-                ffmpeg_filter="compand=attacks=0.01:decays=0.12:points=-80/-80|-24/-24|0/-16:soft-knee=6:gain=3",
+                ffmpeg_filter=f"compand=attacks=0.01:decays=0.18:points={pts}:soft-knee=6:gain={gain:g}",
                 track_id=target_track_id,
                 enabled=True,
-                rationale="Level studio vocal dynamics across multiple microphones",
+                rationale=comp_rationale,
             )
         )
 
+    safe_tp = min(-1.0, true_peak)
     filters.append(
         AudioFilterSpec(
             filter_id=f"flt_{track_slug}_loudnorm",
-            # V1.2: avfilter.loudnorm is excluded by Kdenlive; MLT dynamic_loudness is the supported,
-            # editable EBU R128 equivalent. Distribution verifies the rendered master and applies a
-            # measured second-pass gain when needed.
+            # Smooth EBU R128 loudness leveling: discontinuity_reset=0 and window=6.0 / max_rate=1.5
+            # eliminate pumping across jump cuts while still lifting quiet raw camera mics (-33 dBFS)
+            # cleanly to -14 LUFS; the brickwall alimiter below guarantees zero clipping.
             mlt_service="dynamic_loudness",
             mlt_params={
                 "target_loudness": target_lufs,
-                "window": 3.0,
-                "max_gain": 15.0,
-                "min_gain": -15.0,
-                "max_rate": 3.0,
+                "window": 6.0,
+                "max_gain": 18.0,
+                "min_gain": -12.0,
+                "max_rate": 1.5,
+                "discontinuity_reset": 0,
             },
-            ffmpeg_filter=f"loudnorm=I={target_lufs:.1f}:TP={true_peak:.1f}:LRA=7",
+            ffmpeg_filter=f"loudnorm=I={target_lufs:.1f}:TP={safe_tp:.1f}:LRA=7",
             track_id=target_track_id,
             enabled=True,
-            rationale=f"EBU R128 broadcast loudness normalization to {target_lufs:.1f} LUFS / {true_peak:.1f} dBTP",
+            rationale=f"EBU R128 broadcast loudness normalization to {target_lufs:.1f} LUFS / {safe_tp:.1f} dBTP",
+        )
+    )
+
+    limit_linear = round(min(0.95, max(0.5, 10.0 ** (safe_tp / 20.0))), 3)
+    filters.append(
+        AudioFilterSpec(
+            filter_id=f"flt_{track_slug}_limiter",
+            mlt_service="avfilter.alimiter",
+            mlt_params={
+                "av.level_in": 1.0,
+                "av.level_out": 1.0,
+                "av.limit": limit_linear,
+                "av.attack": 5.0,
+                "av.release": 50.0,
+                "av.level": 0,
+            },
+            ffmpeg_filter=f"alimiter=limit={limit_linear}:attack=5:release=50:level=disabled",
+            track_id=target_track_id,
+            enabled=True,
+            rationale=f"True-peak safety limiter at {safe_tp:.1f} dBTP to prevent playback clipping",
         )
     )
 
@@ -281,17 +297,22 @@ def generate_ass_subtitles(
     """Render edited-timeline captions as a strictly valid SubStation Alpha v4+ (.ass) document."""
     style = caption_style or {}
     font_family = str(style.get("font_family", "DejaVu Sans"))
-    font_size = int(style.get("font_size_px", max(24, round(height * 0.044))))
-    margin_v = max(28, round(height * 0.05))
-    margin_h = max(36, round(width * 0.04))
+    # Profile font_size_px / outline_width are authored at 1080p; scale proportionally to PlayResY so 4K
+    # captions never shrink to half height, and enforce a crisp readable minimum (~5.2% of frame height).
+    res_scale = max(0.5, float(height) / 1080.0)
+    raw_px = float(style.get("font_size_px", 56))
+    font_size = max(round(height * 0.052), round(raw_px * res_scale) if raw_px <= 80 else round(raw_px))
+    margin_v = max(48, round(height * 0.075))
+    margin_h = max(48, round(width * 0.06))
     primary_ass = _hex_to_ass_color(str(style.get("primary_color_hex", "#FFFFFF")), alpha=0)
     accent_ass = _hex_to_ass_color(
         str(style.get("highlight_color_hex", brand_accent_hex)), alpha=0
     )
     outline_ass = _hex_to_ass_color(str(style.get("outline_color_hex", "#121212")), alpha=0)
-    outline_w = float(style.get("outline_width", 3.0))
+    outline_w = round(max(3.5, float(style.get("outline_width", 4.0))) * res_scale, 1)
+    shadow_w = round(2.0 * res_scale, 1)
     align_code = _ASS_ALIGNMENT_MAP.get(str(style.get("alignment", "bottom_center")), 2)
-    max_chars = int(style.get("max_chars_per_line", 42))
+    max_chars = min(36, int(style.get("max_chars_per_line", 34)))
     uppercase = bool(style.get("uppercase", False))
 
     lines = [
@@ -305,7 +326,7 @@ def generate_ass_subtitles(
         "",
         "[V4+ Styles]",
         "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-        f"Style: Default,{font_family},{font_size},{primary_ass},{accent_ass},{outline_ass},&H90000000,1,0,0,0,100,100,0,0,1,{outline_w:g},1,{align_code},{margin_h},{margin_h},{margin_v},1",
+        f"Style: Default,{font_family},{font_size},{primary_ass},{accent_ass},{outline_ass},&HA0000000,1,0,0,0,100,100,0,0,1,{outline_w:g},{shadow_w:g},{align_code},{margin_h},{margin_h},{margin_v},1",
         "",
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -351,6 +372,10 @@ def generate_kdenlive_lower_third_xml(
     bottom-left corner).
     """
     r, g, b = _hex_to_rgb(accent_hex)
+    luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    if luma < 0.34:
+        boost = min(2.8, 0.34 / max(0.05, luma))
+        r, g, b = (min(255, max(64, round(c * boost + 32))) for c in (r, g, b))
     bar_w = max(10, round(width * 0.008))
     box_w = round(width * box_w_frac)
     box_h = round(height * box_h_frac)
@@ -421,27 +446,80 @@ def generate_kdenlive_fullscreen_card_xml(
     duration_frames: int = 100,
     font_family: str = "DejaVu Sans",
 ) -> str:
-    """A full-screen graphics card (V1.8, reference styles that cut to cards): an opaque background darkened from the
-    accent, an accent bar and a large title in the middle third, inside the title-safe area. The dialogue carries on
-    underneath; the picture is covered for the card's length."""
+    """Modern editorial full-screen graphics card with framed dark panel, brightened accent bar,
+    eyebrow kicker, and multi-line wrapped headline inside title-safe margins."""
+    import textwrap
+
     r, g, b = _hex_to_rgb(accent_hex)
-    bg = tuple(max(0, min(255, round(c * 0.35 + 8))) for c in (r, g, b))
-    x0 = round(width * 0.10)
-    title_px = max(28, round(height * 0.072))
-    sub_px = max(18, round(height * 0.034))
-    bar_w, bar_h = max(12, round(width * 0.006)), round(height * 0.20)
-    y_bar = round(height * 0.38)
+    # Dark rich slate backdrop tinted subtly by the accent
+    bg = tuple(max(8, min(42, round(c * 0.28 + 10))) for c in (r, g, b))
+    # Brighten dark accents (e.g. #183868) so the accent bar and kicker visibly pop
+    luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    if luma < 0.34:
+        boost = min(2.8, 0.34 / max(0.05, luma))
+        ar, ag, ab = (min(255, max(64, round(c * boost + 32))) for c in (r, g, b))
+    else:
+        ar, ag, ab = r, g, b
+
+    panel_x = round(width * 0.08)
+    panel_y = round(height * 0.24)
+    panel_w = round(width * 0.84)
+    panel_h = round(height * 0.50)
+    bar_w = max(14, round(width * 0.008))
+    pad_x = round(width * 0.045)
+    title_px = max(34, round(height * 0.068))
+    sub_px = max(18, round(height * 0.024))
+
+    wrapped_lines = textwrap.wrap(str(title or "").strip(), width=24)[:3] or [str(title or "").strip()]
+    text_x = panel_x + bar_w + pad_x
+    kicker = str(subtitle or "").strip().upper()
+    kicker_y = panel_y + round(panel_h * 0.14)
+    line_step = round(title_px * 1.28)
+    block_h = len(wrapped_lines) * line_step
+    title_y0 = panel_y + round((panel_h - block_h) * 0.54) if kicker else panel_y + round((panel_h - block_h) * 0.48)
+
+    items = [
+        # Full-frame opaque backdrop
+        (
+            f'<item type="QGraphicsRectItem" z-index="0"><position x="0" y="0"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content rect="0,0,{width},{height}" brushcolor="{bg[0]},{bg[1]},{bg[2]},255" pencolor="0,0,0,0" penwidth="0"/></item>'
+        ),
+        # Subtle elevated dark-glass editorial card panel with thin border
+        (
+            f'<item type="QGraphicsRectItem" z-index="1"><position x="{panel_x}" y="{panel_y}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content rect="0,0,{panel_w},{panel_h}" brushcolor="{min(255, bg[0] + 14)},{min(255, bg[1] + 16)},{min(255, bg[2] + 22)},245" pencolor="{ar},{ag},{ab},110" penwidth="2"/></item>'
+        ),
+        # High-contrast vertical accent bar
+        (
+            f'<item type="QGraphicsRectItem" z-index="2"><position x="{panel_x}" y="{panel_y}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content rect="0,0,{bar_w},{panel_h}" brushcolor="{ar},{ag},{ab},255" pencolor="0,0,0,0" penwidth="0"/></item>'
+        ),
+        # Thin accent rule inside panel
+        (
+            f'<item type="QGraphicsRectItem" z-index="2"><position x="{text_x}" y="{panel_y + panel_h - round(height * 0.045)}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content rect="0,0,{round(panel_w * 0.22)},{max(4, round(height * 0.005))}" brushcolor="{ar},{ag},{ab},220" pencolor="0,0,0,0" penwidth="0"/></item>'
+        ),
+    ]
+    if kicker:
+        badge_w = min(round(panel_w * 0.45), max(140, round(len(kicker) * sub_px * 0.72 + 44)))
+        badge_h = round(sub_px * 1.75)
+        items.append(
+            f'<item type="QGraphicsRectItem" z-index="3"><position x="{text_x}" y="{kicker_y}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content rect="0,0,{badge_w},{badge_h}" brushcolor="{ar},{ag},{ab},55" pencolor="{ar},{ag},{ab},200" penwidth="2"/></item>'
+        )
+        items.append(
+            f'<item type="QGraphicsTextItem" z-index="4"><position x="{text_x + 20}" y="{kicker_y + round(sub_px * 0.28)}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content font="{saxutils.escape(font_family)}" font-pixel-size="{sub_px}" font-weight="800" font-color="{min(255, ar + 55)},{min(255, ag + 55)},{min(255, ab + 55)},255">{saxutils.escape(kicker)}</content></item>'
+        )
+    for idx, line in enumerate(wrapped_lines):
+        items.append(
+            f'<item type="QGraphicsTextItem" z-index="{5 + idx}"><position x="{text_x}" y="{title_y0 + idx * line_step}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+            f'<content font="{saxutils.escape(font_family)}" font-pixel-size="{title_px}" font-weight="800" font-color="255,255,255,255" shadow="1;#AA000000;3;3;6">{saxutils.escape(line)}</content></item>'
+        )
     return (
         f'<kdenlivetitle LC_NUMERIC="C" duration="{duration_frames}" out="{max(0, duration_frames - 1)}" width="{width}" height="{height}">'
-        f'<item type="QGraphicsRectItem" z-index="0"><position x="0" y="0"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
-        f'<content rect="0,0,{width},{height}" brushcolor="{bg[0]},{bg[1]},{bg[2]},255" pencolor="0,0,0,0" penwidth="0"/></item>'
-        f'<item type="QGraphicsRectItem" z-index="1"><position x="{x0}" y="{y_bar}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
-        f'<content rect="0,0,{bar_w},{bar_h}" brushcolor="{r},{g},{b},255" pencolor="0,0,0,0" penwidth="0"/></item>'
-        f'<item type="QGraphicsTextItem" z-index="2"><position x="{x0 + bar_w + 30}" y="{y_bar}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
-        f'<content font="{saxutils.escape(font_family)}" font-pixel-size="{title_px}" font-weight="700" font-color="255,255,255,255">{saxutils.escape(title)}</content></item>'
-        f'<item type="QGraphicsTextItem" z-index="3"><position x="{x0 + bar_w + 30}" y="{y_bar + round(title_px * 1.5)}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
-        f'<content font="{saxutils.escape(font_family)}" font-pixel-size="{sub_px}" font-weight="400" font-color="{min(255, r + 60)},{min(255, g + 60)},{min(255, b + 60)},255">{saxutils.escape(subtitle)}</content></item>'
-        f"</kdenlivetitle>"
+        + "".join(items)
+        + "</kdenlivetitle>"
     )
 
 
@@ -1055,10 +1133,17 @@ def trim_to_measured_loudness(state: ProjectAnalysisState, *, max_db: float = 6.
         return out
     delta = round(max(-max_db, min(max_db, target - lufs)), 2)
     if abs(delta) >= 0.3:
-        state.audio_filters.append(AudioFilterSpec(
+        trim_spec = AudioFilterSpec(
             filter_id="flt_a1_loudness_trim", mlt_service="volume", mlt_params={"level": delta, "gain": f"{delta:.2f}dB"}, ffmpeg_filter=f"volume={delta:.2f}dB",
-            track_id="A1", enabled=True, rationale=f"Measured {lufs:.1f} LUFS after the chain; {delta:+.1f} dB lands the dialogue on {target:.1f} LUFS"))
-        state.ffmpeg_audio_filtergraph = f"{chain},volume={delta:.2f}dB"
+            track_id="A1", enabled=True, rationale=f"Measured {lufs:.1f} LUFS after the chain; {delta:+.1f} dB lands the dialogue on {target:.1f} LUFS")
+        # Keep the true-peak limiter as the final stage on A1 so loudness trim can never push peaks over ceiling
+        lim_idx = next((i for i, f in enumerate(state.audio_filters) if f.track_id == "A1" and f.mlt_service == "avfilter.alimiter"), None)
+        if lim_idx is not None:
+            state.audio_filters.insert(lim_idx, trim_spec)
+            state.ffmpeg_audio_filtergraph = ",".join(f.ffmpeg_filter for f in state.audio_filters if f.track_id == "A1" and f.enabled)
+        else:
+            state.audio_filters.append(trim_spec)
+            state.ffmpeg_audio_filtergraph = f"{chain},volume={delta:.2f}dB"
         out["trim_db"] = delta
         out["after_lufs"] = _dialogue_lufs(view)[0]
     state.metadata["loudness_trim"] = out
