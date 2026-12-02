@@ -7,6 +7,7 @@
 #include "BangOnProWorkspace.h"
 
 #include <QBrush>
+#include <QCheckBox>
 #include <QColor>
 #include <QComboBox>
 #include <QFile>
@@ -373,9 +374,9 @@ void AiAssistantDock::buildUi()
     m_refineButton->setObjectName(QStringLiteral("refineProposalButton"));
     m_refineButton->setToolTip(tr("Request a refined proposal using your updated instructions"));
 
-    m_undoButton = new QPushButton(tr("Undo last AI batch"), this);
+    m_undoButton = new QPushButton(tr("Undo last agent step"), this);
     m_undoButton->setObjectName(QStringLiteral("undoBatchButton"));
-    m_undoButton->setToolTip(tr("Atomically revert the last applied AI batch transaction"));
+    m_undoButton->setToolTip(tr("Revert the last applied agent step cleanly"));
 
     actionGrid->addWidget(m_generateButton, 0, 0, 1, 2);
     actionGrid->addWidget(m_acceptButton, 0, 2, 1, 1);
@@ -384,6 +385,48 @@ void AiAssistantDock::buildUi()
     actionGrid->addWidget(m_refineButton, 1, 2, 1, 1);
     actionGrid->addWidget(m_undoButton, 2, 0, 1, 3);
     rootLayout->addLayout(actionGrid);
+
+    // 5b. Live View Controls (T6): Follow agents playhead, speed (Watch / Fast / Instant), Pause / Resume, Stop
+    auto *liveRow = new QHBoxLayout();
+    liveRow->setSpacing(6);
+
+    m_followAgentsCheck = new QCheckBox(tr("Follow agents"), this);
+    m_followAgentsCheck->setObjectName(QStringLiteral("followAgentsCheck"));
+    m_followAgentsCheck->setChecked(true);
+    m_followAgentsCheck->setToolTip(tr("Move the playhead to follow each live edit as agents work"));
+
+    m_liveSpeedCombo = new QComboBox(this);
+    m_liveSpeedCombo->setObjectName(QStringLiteral("liveSpeedCombo"));
+    m_liveSpeedCombo->addItem(tr("Watch"), 300);
+    m_liveSpeedCombo->addItem(tr("Fast"), 80);
+    m_liveSpeedCombo->addItem(tr("Instant"), 0);
+    m_liveSpeedCombo->setCurrentIndex(0);
+    m_liveSpeedCombo->setToolTip(tr("Live step speed: Watch (default), Fast, or Instant"));
+
+    m_livePauseButton = new QPushButton(tr("Pause"), this);
+    m_livePauseButton->setObjectName(QStringLiteral("livePauseButton"));
+    m_livePauseButton->setEnabled(false);
+
+    m_liveStopButton = new QPushButton(tr("Stop"), this);
+    m_liveStopButton->setObjectName(QStringLiteral("liveStopButton"));
+    m_liveStopButton->setEnabled(false);
+
+    liveRow->addWidget(m_followAgentsCheck);
+    liveRow->addWidget(m_liveSpeedCombo);
+    liveRow->addStretch(1);
+    liveRow->addWidget(m_livePauseButton);
+    liveRow->addWidget(m_liveStopButton);
+    rootLayout->addLayout(liveRow);
+
+    connect(m_followAgentsCheck, &QCheckBox::toggled, this, &AiAssistantDock::followAgentsChanged);
+    connect(m_liveSpeedCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+            [this](int idx) { Q_EMIT liveSpeedChanged(m_liveSpeedCombo->itemData(idx).toInt()); });
+    connect(m_livePauseButton, &QPushButton::clicked, this, [this]() {
+        m_livePaused = !m_livePaused;
+        m_livePauseButton->setText(m_livePaused ? tr("Resume") : tr("Pause"));
+        Q_EMIT livePauseToggled(m_livePaused);
+    });
+    connect(m_liveStopButton, &QPushButton::clicked, this, &AiAssistantDock::liveStopRequested);
 
     connect(m_generateButton, &QPushButton::clicked, this, &AiAssistantDock::handleGenerateClicked);
     connect(m_acceptButton, &QPushButton::clicked, this, &AiAssistantDock::handleAcceptClicked);
@@ -1298,6 +1341,88 @@ QString AiAssistantDock::formatJsonValueSummary(const QJsonValue &value)
         return QStringLiteral("{%1 keys}").arg(value.toObject().size());
     }
     return QStringLiteral("null");
+}
+
+bool AiAssistantDock::followAgentsEnabled() const
+{
+    return m_followAgentsCheck != nullptr && m_followAgentsCheck->isChecked();
+}
+
+void AiAssistantDock::setFollowAgentsEnabled(bool enabled)
+{
+    if (m_followAgentsCheck != nullptr) {
+        m_followAgentsCheck->setChecked(enabled);
+    }
+}
+
+int AiAssistantDock::liveStepDelayMs() const
+{
+    return m_liveSpeedCombo != nullptr ? m_liveSpeedCombo->currentData().toInt() : 300;
+}
+
+void AiAssistantDock::setLiveStepDelayMs(int delayMs)
+{
+    if (m_liveSpeedCombo == nullptr) {
+        return;
+    }
+    int bestIdx = 0;
+    int bestDiff = std::abs(m_liveSpeedCombo->itemData(0).toInt() - delayMs);
+    for (int i = 1; i < m_liveSpeedCombo->count(); ++i) {
+        const int diff = std::abs(m_liveSpeedCombo->itemData(i).toInt() - delayMs);
+        if (diff < bestDiff) {
+            bestDiff = diff;
+            bestIdx = i;
+        }
+    }
+    m_liveSpeedCombo->setCurrentIndex(bestIdx);
+}
+
+void AiAssistantDock::setLiveExecutionState(bool running, bool paused, int completedSteps, int totalSteps, const QString &currentLabel)
+{
+    m_liveRunning = running;
+    m_livePaused = running && paused;
+    if (m_livePauseButton != nullptr) {
+        m_livePauseButton->setEnabled(running);
+        m_livePauseButton->setText(m_livePaused ? tr("Resume") : tr("Pause"));
+    }
+    if (m_liveStopButton != nullptr) {
+        m_liveStopButton->setEnabled(running);
+    }
+    if (running && totalSteps > 0) {
+        const int pct = qBound(0, (completedSteps * 100) / totalSteps, 100);
+        if (m_progressBar != nullptr) {
+            m_progressBar->setRange(0, 100);
+            m_progressBar->setValue(pct);
+        }
+        if (m_taskStatusLabel != nullptr) {
+            const QString state = m_livePaused ? tr("Paused") : tr("Live editing");
+            const QString stepInfo = tr("%1 (%2/%3)").arg(state).arg(completedSteps).arg(totalSteps);
+            m_taskStatusLabel->setText(currentLabel.isEmpty() ? stepInfo : tr("%1 · %2").arg(stepInfo, currentLabel));
+        }
+        setStatusBadge(m_livePaused ? tr("Paused") : tr("Live"), m_livePaused ? QStringLiteral("review") : QStringLiteral("running"));
+    } else if (!running && !m_isBusy) {
+        if (m_taskStatusLabel != nullptr && totalSteps > 0) {
+            m_taskStatusLabel->setText(tr("Applied %1 of %2 steps").arg(completedSteps).arg(totalSteps));
+        }
+        setStatusBadge(tr("Ready"), QStringLiteral("idle"));
+    }
+}
+
+bool AiAssistantDock::isLiveExecutionRunning() const
+{
+    return m_liveRunning;
+}
+
+bool AiAssistantDock::isLiveExecutionPaused() const
+{
+    return m_livePaused;
+}
+
+void AiAssistantDock::focusPromptInput()
+{
+    if (m_instructionInput != nullptr) {
+        m_instructionInput->setFocus();
+    }
 }
 
 } // namespace BangOnPro

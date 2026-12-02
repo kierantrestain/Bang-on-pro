@@ -60,6 +60,10 @@ public:
     static QStringList agentIds();
     static QStringList automationModes();
     static QStringList editTypes();
+    /** @brief Strip raw markdown syntax and internal defect codes into plain editorial language (T9 / Defect 11). */
+    static QString toPlainEditorialText(const QString &raw);
+    /** @brief Parse the first MM:SS(.s) or HH:MM:SS timecode from a review item, or -1.0 if none. */
+    static double extractTimecodeSeconds(const QString &text);
     /** @brief True while some process holds <jobDir>/worker.lock (flock probe; released by the kernel when a worker dies). */
     static bool jobWorkerAlive(const QString &jobDir);
 
@@ -183,6 +187,10 @@ Q_SIGNALS:
     void jobFinished(const QString &jobDir, const QString &status);
     /** @brief job.json says running but no worker holds the job: the integration persists the truth (department status). */
     void workerLost(const QString &jobDir);
+    /** @brief Jump the timeline playhead to a review item's timecode (T9 / Section 5). */
+    void jumpToTimecodeRequested(double seconds);
+    /** @brief Send a ready-made fix request for a review item to the Director (T9 / Section 5). */
+    void fixIssueRequested(const QString &jobDir, const QString &instruction);
 
 protected:
     void hideEvent(QHideEvent *event) override;
@@ -250,6 +258,8 @@ private:
     QPushButton *m_undoRevisionBtn{nullptr};
     QLabel *m_reviewTitle{nullptr};
     QListWidget *m_reviewList{nullptr};
+    QPushButton *m_jumpIssueBtn{nullptr};
+    QPushButton *m_fixIssueBtn{nullptr};
     // advanced
     QToolButton *m_advancedToggle{nullptr};
     QWidget *m_advancedSection{nullptr};
@@ -291,6 +301,7 @@ private:
     bool m_lostReported{false};
     bool m_hasDraft{false};
     bool m_viewingFinished{false};
+    bool m_revisionWallActive{false};
 
     // timed sessions (Advanced)
     QWidget *m_timingRow{nullptr};

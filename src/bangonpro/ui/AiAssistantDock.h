@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QWidget>
 
+class QCheckBox;
 class QComboBox;
 class QFrame;
 class QLabel;
@@ -161,6 +162,16 @@ public:
     void setIsolatedPreviewSummary(const QJsonObject &previewJson);
     QString isolatedPreviewSummaryText() const;
 
+    /** @brief V1.8 Live View controls: playhead follow, watch speed, pause/resume, stop, step progress. */
+    bool followAgentsEnabled() const;
+    void setFollowAgentsEnabled(bool enabled);
+    int liveStepDelayMs() const;
+    void setLiveStepDelayMs(int delayMs);
+    void setLiveExecutionState(bool running, bool paused, int completedSteps, int totalSteps, const QString &currentLabel = QString());
+    bool isLiveExecutionRunning() const;
+    bool isLiveExecutionPaused() const;
+    void focusPromptInput();
+
 Q_SIGNALS:
     /** @brief Emitted when the user requests a new AI edit proposal. */
     void proposalRequested(const QString &instruction, const QString &profileId, const QString &customProfilePath);
@@ -209,6 +220,18 @@ Q_SIGNALS:
 
     /** @brief Emitted when the user clicks Clear Cache in the Storage & Models footer. */
     void clearCacheRequested();
+
+    /** @brief Emitted when Live View follow-agents toggle changes. */
+    void followAgentsChanged(bool enabled);
+
+    /** @brief Emitted when Live View step speed changes (Watch=300ms, Fast=80ms, Instant=0ms). */
+    void liveSpeedChanged(int delayMs);
+
+    /** @brief Emitted when the user clicks Pause / Resume during live step execution. */
+    void livePauseToggled(bool paused);
+
+    /** @brief Emitted when the user clicks Stop during live step execution. */
+    void liveStopRequested();
 
 private Q_SLOTS:
     void handleProfileSelectionChanged(int index);
@@ -274,6 +297,14 @@ private:
     QPushButton *m_compareButton = nullptr;
     QPushButton *m_refineButton = nullptr;
     QPushButton *m_undoButton = nullptr;
+
+    // Live View controls (T6)
+    QCheckBox *m_followAgentsCheck = nullptr;
+    QComboBox *m_liveSpeedCombo = nullptr;
+    QPushButton *m_livePauseButton = nullptr;
+    QPushButton *m_liveStopButton = nullptr;
+    bool m_liveRunning = false;
+    bool m_livePaused = false;
 
     // Collapsible Activity Log, Task Progress & Storage strip
     QToolButton *m_activityToggleButton = nullptr;

@@ -29,18 +29,19 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T3 free-form requests | PASS 10/10 |
 | T4 apply / rollback | Accept and apply PASS in the app (`8064754fe`); a forced mid-batch failure test still to be written |
 | T5 QC seeded faults | PASS |
-| T6 live view | **Not started** |
+| T6 live view | **Built in C++ & Python (CI compiling & testing now)**: step-by-step live executor (`BangOnProIntegration::startLiveExecution`), `Follow agents` playhead tracking, Watch/Fast/Instant speed, Pause/Resume/Stop, per-step undo, and `TimelineCommandServer` live RPCs + unit tests; in-app verification pending new DMG |
 | T7 manual edits respected | PASS headless; not verified in the app |
 | T8 multi-camera | PASS 4/4 on the owner's podcast (`8505b866a`) |
-| T9 shortcuts and UI | **Not started** |
+| T9 shortcuts and UI | **Built in C++ (CI compiling & testing now)**: complete Master Prompt §5 Premiere shortcut table + 5 Agent shortcuts with zero conflicts across all 3 presets; plain-English markdown/code stripping (`toPlainEditorialText`), `Jump to` & `Fix` buttons on review items, and revision elapsed-timer reset (Defect 12) + unit tests; in-app verification pending new DMG |
 | T10 export | PASS 4/4 (opening the OTIO in Premiere/Resolve is not automated) |
 | T13 provider limits and recovery | PASS 3/3 (`4ada69d7e`); live two-provider failover not testable (only Codex is permitted) |
 | T14 learning | PASS 4/4 (`96f43e768`; simulated editor, held-out episode, rollback exact) |
 | T11 zero manual edits | PASS (4 productions, 0 mandatory manual edits) |
 | T12 | **Not started** (needs unfamiliar footage from the owner) |
 | T15 reference style | PASS (`5315609dc`) |
-| Full test suite | 314 passed, 4 skipped (`5315609dc`) |
-| CI | macOS long-form revision: fixed in `e7c45bdda` (pauses kept from the previous edit); check the next run. Linux: QA job hits its 30-minute limit when apt is slow (fix needs the `workflow` scope); Kdenlive `modeltest` timed out once |
+| Phases 3–5 Skill Library | **PASS (56 validated skills across all 14 agents)**: GPL-3.0 licence & security audit (`SKILL_LIBRARY_RESEARCH.md`), `department/skill_library.py`, 10-tool `SKILL_TOOLS` + contextual retrieval wired into Director (`test_v18_skill_library.py`: 14/14 pass) |
+| Full test suite | 314+ passed, 4 skipped (+14 new skill library tests) |
+| CI | **Both Linux & macOS Apple Silicon CI GREEN on `7960923cd`** (DMG downloaded & SHA-256 verified on SSD). Linux QA 60-min timeout fix still needs `gh auth refresh -s workflow` |
 
 ## 3. Environment on the owner's Mac (how the work was run)
 

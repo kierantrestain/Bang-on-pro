@@ -15,6 +15,7 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QSignalSpy>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QtTest/QtTest>
 
@@ -86,6 +87,7 @@ private Q_SLOTS:
     void testIsolatedPreviewNeverMutatesLiveTimeline();
     void testMalformedPayloadAndControlCharFuzzing();
     void testPrepareBatchRunsBeforeRealBatchesOnly();
+    void testLiveViewRpcAndPerStepUndo();
 };
 
 void TestTimelineCommandEngine::testPrepareBatchRunsBeforeRealBatchesOnly()
@@ -1305,6 +1307,95 @@ void TestTimelineCommandEngine::testMalformedPayloadAndControlCharFuzzing()
     }
     QCOMPARE(engine.currentRevision(), 0);
     QVERIFY(backend->clips().isEmpty());
+}
+
+void TestTimelineCommandEngine::testLiveViewRpcAndPerStepUndo()
+{
+    auto backend = std::make_shared<InMemoryTimelineBackend>();
+    TimelineCommandEngine engine(backend);
+    TimelineCommandServer server(&engine);
+
+    int playhead = 0;
+    bool paused = false;
+    bool stopped = false;
+    server.setPlayheadProvider([&playhead]() { return playhead; });
+    server.setLiveStateProvider([&paused, &stopped, &playhead]() {
+        return QJsonObject{{QStringLiteral("paused"), paused}, {QStringLiteral("stopped"), stopped}, {QStringLiteral("playhead_frame"), playhead}};
+    });
+    QObject::connect(&server, &TimelineCommandServer::seekPlayheadRequested, &server, [&playhead](int f) { playhead = f; });
+    QObject::connect(&server, &TimelineCommandServer::liveControlRequested, &server, [&paused, &stopped](const QString &act) {
+        if (act == QLatin1String("live_pause")) {
+            paused = true;
+        } else if (act == QLatin1String("live_resume")) {
+            paused = false;
+        } else if (act == QLatin1String("live_stop")) {
+            stopped = true;
+        }
+    });
+
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString sockPath = tmp.filePath(QStringLiteral("live_t6.sock"));
+    QVERIFY(server.start(sockPath));
+
+    auto sendRpc = [&sockPath](const QJsonObject &obj) -> QJsonObject {
+        QLocalSocket sock;
+        sock.connectToServer(sockPath);
+        if (!sock.waitForConnected(2000)) {
+            return {};
+        }
+        sock.write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + "\n");
+        sock.flush();
+        if (!sock.waitForReadyRead(2000)) {
+            return {};
+        }
+        const QByteArray line = sock.readLine().trimmed();
+        sock.disconnectFromServer();
+        return QJsonDocument::fromJson(line).object();
+    };
+
+    // 1. Seek & get playhead
+    const QJsonObject seekResp = sendRpc(QJsonObject{{QStringLiteral("rpc_method"), QStringLiteral("seek_playhead")},
+                                                     {QStringLiteral("request_id"), QStringLiteral("seek-1")},
+                                                     {QStringLiteral("frame"), 144}});
+    QCOMPARE(seekResp.value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
+    QCOMPARE(seekResp.value(QStringLiteral("playhead_frame")).toInt(), 144);
+    QCOMPARE(playhead, 144);
+
+    // 2. Live pause / resume / stop controls
+    sendRpc(QJsonObject{{QStringLiteral("rpc_method"), QStringLiteral("live_pause")}, {QStringLiteral("request_id"), QStringLiteral("p1")}});
+    QVERIFY(paused);
+    sendRpc(QJsonObject{{QStringLiteral("rpc_method"), QStringLiteral("live_resume")}, {QStringLiteral("request_id"), QStringLiteral("p2")}});
+    QVERIFY(!paused);
+    sendRpc(QJsonObject{{QStringLiteral("rpc_method"), QStringLiteral("live_stop")}, {QStringLiteral("request_id"), QStringLiteral("p3")}});
+    QVERIFY(stopped);
+
+    // 3. Two live step batches + "Undo last agent step" reverts exactly one step
+    QSignalSpy frameSpy(&server, &TimelineCommandServer::batchAppliedAtFrame);
+    TimelineCommandBatch step1 = makeBaseBatch(QStringLiteral("live-step-1"), 0);
+    TimelineOperation m1 = makeOp(QStringLiteral("op-m1"), QStringLiteral("add_marker"));
+    m1.frameRange.timelineStart = 60;
+    m1.params.insert(QStringLiteral("label"), QStringLiteral("Step 1"));
+    step1.operations.append(m1);
+    QCOMPARE(sendRpc(TimelineCommandEngine::batchToJson(step1)).value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
+
+    TimelineCommandBatch step2 = makeBaseBatch(QStringLiteral("live-step-2"), 1);
+    TimelineOperation m2 = makeOp(QStringLiteral("op-m2"), QStringLiteral("add_marker"));
+    m2.frameRange.timelineStart = 240;
+    m2.params.insert(QStringLiteral("label"), QStringLiteral("Step 2"));
+    step2.operations.append(m2);
+    QCOMPARE(sendRpc(TimelineCommandEngine::batchToJson(step2)).value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
+
+    QCOMPARE(frameSpy.count(), 2);
+    QCOMPARE(frameSpy.at(0).at(3).toInt(), 60);
+    QCOMPARE(frameSpy.at(1).at(3).toInt(), 240);
+    QCOMPARE(backend->markers().size(), 2);
+
+    // Undo reverts exactly Step 2, leaving Step 1 intact.
+    const QJsonObject undoResp = sendRpc(QJsonObject{{QStringLiteral("rpc_method"), QStringLiteral("undo")}, {QStringLiteral("request_id"), QStringLiteral("u1")}});
+    QCOMPARE(undoResp.value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
+    QCOMPARE(backend->markers().size(), 1);
+    QCOMPARE(backend->markers().first().label, QStringLiteral("Step 1"));
 }
 
 QTEST_MAIN(TestTimelineCommandEngine)

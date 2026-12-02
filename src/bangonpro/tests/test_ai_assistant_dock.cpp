@@ -7,6 +7,8 @@
 #include "../ui/BangOnProWorkspace.h"
 
 #include <KAboutData>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QDockWidget>
 #include <QMainWindow>
 #include <QPushButton>
@@ -236,6 +238,43 @@ private Q_SLOTS:
         QVERIFY(modelsBtn != nullptr);
         modelsBtn->click();
         QCOMPARE(modelSpy.count(), 1);
+    }
+
+    void testLiveViewControlsAndStepProgress()
+    {
+        AiAssistantDock dock;
+        QVERIFY(dock.followAgentsEnabled());
+        QCOMPARE(dock.liveStepDelayMs(), 300);
+
+        QSignalSpy followSpy(&dock, &AiAssistantDock::followAgentsChanged);
+        QSignalSpy speedSpy(&dock, &AiAssistantDock::liveSpeedChanged);
+        QSignalSpy pauseSpy(&dock, &AiAssistantDock::livePauseToggled);
+        QSignalSpy stopSpy(&dock, &AiAssistantDock::liveStopRequested);
+
+        dock.setFollowAgentsEnabled(false);
+        QVERIFY(!dock.followAgentsEnabled());
+        QCOMPARE(followSpy.count(), 1);
+
+        dock.setLiveStepDelayMs(80);
+        QCOMPARE(dock.liveStepDelayMs(), 80);
+        QCOMPARE(speedSpy.count(), 1);
+
+        dock.setLiveExecutionState(true, false, 2, 5, QStringLiteral("Rough Cut: placed clip"));
+        QVERIFY(dock.isLiveExecutionRunning());
+        QVERIFY(!dock.isLiveExecutionPaused());
+
+        auto *pauseBtn = dock.findChild<QPushButton *>(QStringLiteral("livePauseButton"));
+        auto *stopBtn = dock.findChild<QPushButton *>(QStringLiteral("liveStopButton"));
+        QVERIFY(pauseBtn != nullptr && stopBtn != nullptr);
+        QVERIFY(pauseBtn->isEnabled() && stopBtn->isEnabled());
+
+        pauseBtn->click();
+        QCOMPARE(pauseSpy.count(), 1);
+        QCOMPARE(pauseSpy.takeFirst().at(0).toBool(), true);
+        QCOMPARE(pauseBtn->text(), QStringLiteral("Resume"));
+
+        stopBtn->click();
+        QCOMPARE(stopSpy.count(), 1);
     }
 };
 

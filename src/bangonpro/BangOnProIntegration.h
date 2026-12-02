@@ -9,10 +9,12 @@
 
 #include <QHash>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QString>
 #include <QStringList>
+#include <QVector>
 #include <functional>
 #include <memory>
 
@@ -174,6 +176,12 @@ private:
     void openLastGeneratedProject();
 
     void seekTimelineToFrame(int frame);
+    int currentPlayheadFrame() const;
+    void startLiveExecution(const QJsonObject &batchObj, int stepDelayMs);
+    void executeNextLiveStep();
+    void setLivePaused(bool paused);
+    void stopLiveExecution();
+    QJsonObject liveExecutionStateJson() const;
     void applyTranscriptEdits(const QJsonObject &editedTranscriptJson);
 
     void commitRotoMaskToTimeline(const QJsonObject &rotoSessionJson);
@@ -251,6 +259,16 @@ private:
     QString m_proposalBaseProjectId;
     QString m_proposalBaseSequenceId;
     QString m_activeProposalRequestId;
+
+    // V1.8 Live View step-by-step executor (T6)
+    QTimer *m_liveStepTimer{nullptr};
+    QVector<TimelineCommandBatch> m_liveSteps;
+    int m_liveStepIndex{0};
+    int m_liveStepDelayMs{300};
+    bool m_liveRunning{false};
+    bool m_livePaused{false};
+    bool m_liveFollowAgents{true};
+    int m_lastPlayheadFrame{0};
 };
 
 } // namespace BangOnPro

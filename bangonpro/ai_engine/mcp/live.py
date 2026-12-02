@@ -111,5 +111,29 @@ class LiveClient:
     def redo(self, actor: str = "mcp") -> dict[str, Any]:
         return self.call("redo", actor_id=actor)
 
+    def seek_playhead(self, frame: int) -> dict[str, Any]:
+        return self.call("seek_playhead", frame=max(0, int(frame)))
+
+    def get_playhead(self) -> int:
+        return int(self.call("get_playhead").get("playhead_frame", 0))
+
+    def live_status(self) -> dict[str, Any]:
+        return self.call("live_status")
+
+    def live_pause(self) -> dict[str, Any]:
+        return self.call("live_pause")
+
+    def live_resume(self) -> dict[str, Any]:
+        return self.call("live_resume")
+
+    def live_stop(self) -> dict[str, Any]:
+        return self.call("live_stop")
+
+    def live_execute(self, batch: dict[str, Any], *, step_delay_ms: int = 300) -> dict[str, Any]:
+        from bangonpro.ai_engine.commands import validate_timeline_command_batch
+
+        validate_timeline_command_batch(batch)
+        return self.call("live_execute", batch=batch, step_delay_ms=max(0, int(step_delay_ms)))
+
 
 __all__ = ["LiveClient", "LiveError", "default_socket_path", "socket_candidates"]

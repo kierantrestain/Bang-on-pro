@@ -18,6 +18,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QMainWindow>
+#include <QPair>
 #include <QScreen>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -317,6 +318,86 @@ private Q_SLOTS:
         QVERIFY(modelDlg.hardwareSummaryText().contains(QStringLiteral("Apple Silicon")));
         QVERIFY(modelDlg.selectModelById(QStringLiteral("faster-whisper-small")));
         QCOMPARE(modelDlg.selectedModelId(), QStringLiteral("faster-whisper-small"));
+    }
+
+    void testCompletePremiereAndAgentShortcutTable()
+    {
+        // T9: verify every Premiere Section 5 shortcut + all 5 Agent shortcuts exist with zero conflicts.
+        ShortcutPresetManager mgr(QStringLiteral("BangOnProTest"), QStringLiteral("T9PremiereTableTest"));
+        const QString premId = QString::fromLatin1(kShortcutPresetPremiere);
+        mgr.resetPresetToDefaults(premId);
+        const QMap<QString, QKeySequence> map = mgr.presetShortcuts(premId);
+
+        const QList<QPair<QString, QString>> required = {
+            {QStringLiteral("monitor_play"), QStringLiteral("Space")},
+            {QStringLiteral("monitor_seek_backward"), QStringLiteral("J")},
+            {QStringLiteral("monitor_pause"), QStringLiteral("K")},
+            {QStringLiteral("monitor_seek_forward"), QStringLiteral("L")},
+            {QStringLiteral("mark_in"), QStringLiteral("I")},
+            {QStringLiteral("mark_out"), QStringLiteral("O")},
+            {QStringLiteral("mark_clip"), QStringLiteral("X")},
+            {QStringLiteral("clear_in_out"), QStringLiteral("Alt+X")},
+            {QStringLiteral("insert_to_in_point"), QStringLiteral(",")},
+            {QStringLiteral("overwrite_to_in_point"), QStringLiteral(".")},
+            {QStringLiteral("remove_lift"), QStringLiteral(";")},
+            {QStringLiteral("remove_extract"), QStringLiteral("'")},
+            {QStringLiteral("cut_timeline_clip"), QStringLiteral("Ctrl+K")},
+            {QStringLiteral("cut_timeline_all_clips"), QStringLiteral("Ctrl+Shift+K")},
+            {QStringLiteral("ripple_trim_prev_edit"), QStringLiteral("Q")},
+            {QStringLiteral("ripple_trim_next_edit"), QStringLiteral("W")},
+            {QStringLiteral("extend_edit_to_playhead"), QStringLiteral("E")},
+            {QStringLiteral("select_tool"), QStringLiteral("V")},
+            {QStringLiteral("spacer_tool"), QStringLiteral("A")},
+            {QStringLiteral("ripple_tool"), QStringLiteral("B")},
+            {QStringLiteral("rolling_edit_tool"), QStringLiteral("N")},
+            {QStringLiteral("rate_stretch_tool"), QStringLiteral("R")},
+            {QStringLiteral("razor_tool"), QStringLiteral("C")},
+            {QStringLiteral("slip_tool"), QStringLiteral("Y")},
+            {QStringLiteral("slide_tool"), QStringLiteral("U")},
+            {QStringLiteral("pen_tool"), QStringLiteral("P")},
+            {QStringLiteral("hand_tool"), QStringLiteral("H")},
+            {QStringLiteral("zoom_tool"), QStringLiteral("Z")},
+            {QStringLiteral("type_tool"), QStringLiteral("T")},
+            {QStringLiteral("snap"), QStringLiteral("S")},
+            {QStringLiteral("add_marker_guide_quickly"), QStringLiteral("M")},
+            {QStringLiteral("view_zoom_in"), QStringLiteral("=")},
+            {QStringLiteral("view_zoom_out"), QStringLiteral("-")},
+            {QStringLiteral("zoom_fit"), QStringLiteral("\\")},
+            {QStringLiteral("seek_clip_start"), QStringLiteral("Up")},
+            {QStringLiteral("seek_clip_end"), QStringLiteral("Down")},
+            {QStringLiteral("monitor_seek_backward-one-frame"), QStringLiteral("Left")},
+            {QStringLiteral("monitor_seek_forward-one-frame"), QStringLiteral("Right")},
+            {QStringLiteral("monitor_seek_backward_five_frames"), QStringLiteral("Shift+Left")},
+            {QStringLiteral("monitor_seek_forward_five_frames"), QStringLiteral("Shift+Right")},
+            {QStringLiteral("seek_start"), QStringLiteral("Home")},
+            {QStringLiteral("seek_end"), QStringLiteral("End")},
+            {QStringLiteral("link_unlink_clips"), QStringLiteral("Ctrl+L")},
+            {QStringLiteral("group_clip"), QStringLiteral("Ctrl+G")},
+            {QStringLiteral("ungroup_clip"), QStringLiteral("Ctrl+Shift+G")},
+            {QStringLiteral("apply_default_video_transition"), QStringLiteral("Ctrl+D")},
+            {QStringLiteral("apply_default_audio_transition"), QStringLiteral("Ctrl+Shift+D")},
+            {QStringLiteral("edit_item_speed"), QStringLiteral("Ctrl+R")},
+            {QStringLiteral("maximise_restore_panel"), QStringLiteral("`")},
+            {QStringLiteral("add_clip"), QStringLiteral("Ctrl+I")},
+            {QStringLiteral("project_render"), QStringLiteral("Ctrl+M")},
+            {QStringLiteral("new_sequence"), QStringLiteral("Ctrl+N")},
+            {QStringLiteral("edit_undo"), QStringLiteral("Ctrl+Z")},
+            {QStringLiteral("edit_redo"), QStringLiteral("Ctrl+Shift+Z")},
+            // 5 Agent shortcuts
+            {QStringLiteral("bangonpro_focus_agent_prompt"), QStringLiteral("Ctrl+Shift+A")},
+            {QStringLiteral("bangonpro_send_agent_request"), QStringLiteral("Ctrl+Return")},
+            {QStringLiteral("bangonpro_pause_resume_agents"), QStringLiteral("Alt+Shift+P")},
+            {QStringLiteral("bangonpro_stop_agents"), QStringLiteral("Alt+Shift+S")},
+            {QStringLiteral("bangonpro_undo_agent_step"), QStringLiteral("Alt+Shift+Z")},
+        };
+        for (const auto &pair : required) {
+            QVERIFY2(map.contains(pair.first), qPrintable(QStringLiteral("Missing Premiere action: %1").arg(pair.first)));
+            QCOMPARE(map.value(pair.first), QKeySequence(pair.second));
+        }
+        for (const QString &presetId : mgr.availablePresetIds()) {
+            mgr.resetPresetToDefaults(presetId);
+            QVERIFY2(mgr.detectShortcutConflicts(presetId, true).isEmpty(), qPrintable(presetId));
+        }
     }
 };
 

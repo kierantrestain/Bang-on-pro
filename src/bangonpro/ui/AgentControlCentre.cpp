@@ -28,9 +28,11 @@
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMenu>
+#include <QPair>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QShowEvent>
 #include <QSizePolicy>
 #include <QSpinBox>
@@ -274,6 +276,78 @@ QStringList AgentControlCentre::editTypes()
         ids << QString::fromLatin1(r.id);
     }
     return ids;
+}
+
+QString AgentControlCentre::toPlainEditorialText(const QString &raw)
+{
+    if (raw.trimmed().isEmpty()) {
+        return {};
+    }
+    QString text = raw;
+    // Translate internal defect/status codes into plain editorial language (T9 / Defect 11).
+    static const QPair<QLatin1String, const char *> kCodeMap[] = {
+        {QLatin1String("BRIEF_CLARIFICATION"), "Needs clarification from you"},
+        {QLatin1String("execution_failed"), "could not be applied"},
+        {QLatin1String("qc_blocked"), "needs a quality fix before finishing"},
+        {QLatin1String("RESIDUAL_DEAD_AIR"), "Long pause left in the edit"},
+        {QLatin1String("OPENING_DEAD_AIR"), "Silence at the start of the video"},
+        {QLatin1String("CLIPPED_WORD"), "Word clipped at a cut"},
+        {QLatin1String("AV_DESYNC"), "Audio and video out of sync"},
+        {QLatin1String("CAPTION_DRIFT"), "Captions out of time with speech"},
+        {QLatin1String("EMPTY_EDIT_POINT"), "Unnecessary split with nothing removed"},
+        {QLatin1String("ACCIDENTAL_GAP"), "Black gap between clips"},
+        {QLatin1String("FLASH_SHOT"), "Very short flash shot"},
+        {QLatin1String("STEP_FAILED"), "Edit step could not be completed"},
+    };
+    for (const auto &entry : kCodeMap) {
+        text.replace(entry.first, QString::fromUtf8(entry.second));
+    }
+
+    // Strip raw markdown formatting line by line.
+    static const QRegularExpression kHeadingRe(QStringLiteral("^#{1,6}\\s+"));
+    static const QRegularExpression kTableSepRe(QStringLiteral("^\\s*\\|?[\\s:\\-|]+\\|\\s*$"));
+    static const QRegularExpression kBoldRe(QStringLiteral("\\*\\*([^*]+)\\*\\*"));
+    static const QRegularExpression kUnderBoldRe(QStringLiteral("__([^_]+)__"));
+    static const QRegularExpression kCodeRe(QStringLiteral("`([^`]+)`"));
+    static const QRegularExpression kLinkRe(QStringLiteral("\\[([^\\]]+)\\]\\([^)]+\\)"));
+
+    QStringList outLines;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    outLines.reserve(lines.size());
+    for (QString line : lines) {
+        if (kTableSepRe.match(line).hasMatch()) {
+            continue;
+        }
+        line.remove(kHeadingRe);
+        line.replace(kLinkRe, QStringLiteral("\\1"));
+        line.replace(kBoldRe, QStringLiteral("\\1"));
+        line.replace(kUnderBoldRe, QStringLiteral("\\1"));
+        line.replace(kCodeRe, QStringLiteral("\\1"));
+        if (line.trimmed().startsWith(QLatin1Char('|')) && line.trimmed().endsWith(QLatin1Char('|'))) {
+            QStringList cells = line.trimmed().mid(1, line.trimmed().size() - 2).split(QLatin1Char('|'));
+            for (QString &c : cells) {
+                c = c.trimmed();
+            }
+            line = cells.join(QStringLiteral(" · "));
+        }
+        outLines << line;
+    }
+    return outLines.join(QLatin1Char('\n')).trimmed();
+}
+
+double AgentControlCentre::extractTimecodeSeconds(const QString &text)
+{
+    static const QRegularExpression kHmsRe(QStringLiteral("\\b(\\d{1,2}):(\\d{2}):(\\d{2}(?:\\.\\d+)?)\\b"));
+    const QRegularExpressionMatch hms = kHmsRe.match(text);
+    if (hms.hasMatch()) {
+        return hms.captured(1).toInt() * 3600.0 + hms.captured(2).toInt() * 60.0 + hms.captured(3).toDouble();
+    }
+    static const QRegularExpression kMsRe(QStringLiteral("\\b(\\d{1,2}):(\\d{2}(?:\\.\\d+)?)\\b"));
+    const QRegularExpressionMatch ms = kMsRe.match(text);
+    if (ms.hasMatch()) {
+        return ms.captured(1).toInt() * 60.0 + ms.captured(2).toDouble();
+    }
+    return -1.0;
 }
 
 bool AgentControlCentre::jobWorkerAlive(const QString &jobDir)
@@ -723,6 +797,41 @@ QWidget *AgentControlCentre::buildDone()
     m_reviewList->setAccessibleName(tr("Items worth reviewing"));
     m_reviewList->setMaximumHeight(6 * M::kRowHeight);
     lay->addWidget(m_reviewList);
+
+    auto *reviewActions = new QHBoxLayout;
+    reviewActions->setSpacing(M::kSpace2);
+    m_jumpIssueBtn = new QPushButton(tr("Jump to"), m_doneSection);
+    m_jumpIssueBtn->setObjectName(QStringLiteral("acc_review_jump"));
+    m_jumpIssueBtn->setToolTip(tr("Move the playhead to the selected item's timecode"));
+    m_jumpIssueBtn->setVisible(false);
+    m_fixIssueBtn = new QPushButton(tr("Fix"), m_doneSection);
+    m_fixIssueBtn->setObjectName(QStringLiteral("acc_review_fix"));
+    m_fixIssueBtn->setToolTip(tr("Ask the agents to fix the selected issue"));
+    m_fixIssueBtn->setVisible(false);
+    reviewActions->addWidget(m_jumpIssueBtn);
+    reviewActions->addWidget(m_fixIssueBtn);
+    reviewActions->addStretch(1);
+    lay->addLayout(reviewActions);
+
+    connect(m_reviewList, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *cur, QListWidgetItem *) {
+        const bool has = cur != nullptr;
+        const double tc = has ? extractTimecodeSeconds(cur->text()) : -1.0;
+        m_jumpIssueBtn->setEnabled(tc >= 0.0);
+        m_fixIssueBtn->setEnabled(has && !m_jobDir.isEmpty());
+    });
+    connect(m_jumpIssueBtn, &QPushButton::clicked, this, [this]() {
+        if (QListWidgetItem *cur = m_reviewList->currentItem()) {
+            const double tc = extractTimecodeSeconds(cur->text());
+            if (tc >= 0.0) {
+                Q_EMIT jumpToTimecodeRequested(tc);
+            }
+        }
+    });
+    connect(m_fixIssueBtn, &QPushButton::clicked, this, [this]() {
+        if (QListWidgetItem *cur = m_reviewList->currentItem(); cur != nullptr && !m_jobDir.isEmpty()) {
+            Q_EMIT fixIssueRequested(m_jobDir, tr("Fix this issue: %1").arg(cur->text()));
+        }
+    });
 
     connect(m_openSequenceBtn, &QPushButton::clicked, this, [this]() {
         noteActivity(QStringLiteral("review"));
@@ -1697,13 +1806,15 @@ void AgentControlCentre::loadJobStatus(const QJsonObject &doc)
         it->setText(ColSummary, err.isEmpty() ? summary : err);
         it->setToolTip(ColSummary, a.value(QStringLiteral("rationale")).toString());
         for (const QJsonValue &r : review) {
-            auto *row = new QListWidgetItem(tallyIcon(TallyState::Review), r.toString(), m_reviewList);
+            auto *row = new QListWidgetItem(tallyIcon(TallyState::Review), toPlainEditorialText(r.toString()), m_reviewList);
             row->setData(kIdRole, it->data(ColAgent, kIdRole));
             row->setToolTip(it->text(ColAgent));
         }
         if (!err.isEmpty()) {
             const QJsonObject help = a.value(QStringLiteral("help")).toObject();
-            const QString text = help.isEmpty() ? err : QStringLiteral("%1. %2").arg(help.value(QStringLiteral("title")).toString(), help.value(QStringLiteral("fix")).toString());
+            const QString text = help.isEmpty() ? toPlainEditorialText(err)
+                                                : QStringLiteral("%1. %2").arg(toPlainEditorialText(help.value(QStringLiteral("title")).toString()),
+                                                                               toPlainEditorialText(help.value(QStringLiteral("fix")).toString()));
             auto *row = new QListWidgetItem(tallyIcon(TallyState::Failed), QStringLiteral("%1 · %2").arg(it->text(ColAgent), text), m_reviewList);
             row->setData(kIdRole, it->data(ColAgent, kIdRole));
             row->setToolTip(err);
@@ -1712,12 +1823,21 @@ void AgentControlCentre::loadJobStatus(const QJsonObject &doc)
     // Instructions the department could not act on are listed, never dropped silently.
     for (const QJsonValue &u : doc.value(QStringLiteral("brief_coverage")).toObject().value(QStringLiteral("not_handled")).toArray()) {
         auto *row = new QListWidgetItem(tallyIcon(TallyState::Review),
-                                        tr("Not done from your instructions: “%1”").arg(u.toObject().value(QStringLiteral("text")).toString()), m_reviewList);
-        row->setToolTip(u.toObject().value(QStringLiteral("reason")).toString());
+                                        tr("Not done from your instructions: “%1”").arg(toPlainEditorialText(u.toObject().value(QStringLiteral("text")).toString())),
+                                        m_reviewList);
+        row->setToolTip(toPlainEditorialText(u.toObject().value(QStringLiteral("reason")).toString()));
     }
-    m_reviewTitle->setText(m_reviewList->count() > 0 ? tr("Worth a look · %1").arg(m_reviewList->count()) : tr("Worth a look"));
-    m_reviewTitle->setVisible(m_reviewList->count() > 0);
-    m_reviewList->setVisible(m_reviewList->count() > 0);
+    const bool hasReviews = m_reviewList->count() > 0;
+    m_reviewTitle->setText(hasReviews ? tr("Worth a look · %1").arg(m_reviewList->count()) : tr("Worth a look"));
+    m_reviewTitle->setVisible(hasReviews);
+    m_reviewList->setVisible(hasReviews);
+    if (m_jumpIssueBtn != nullptr && m_fixIssueBtn != nullptr) {
+        m_jumpIssueBtn->setVisible(hasReviews);
+        m_fixIssueBtn->setVisible(hasReviews);
+        if (hasReviews && m_reviewList->currentItem() == nullptr) {
+            m_reviewList->setCurrentRow(0);
+        }
+    }
 
     renderStages(doc.value(QStringLiteral("stages")).toArray());
     renderProblem(doc);
@@ -1771,8 +1891,9 @@ void AgentControlCentre::loadJobStatus(const QJsonObject &doc)
     }
 
     // Live elapsed clock while running; final duration when stopped/finished.
+    // V1.8 (Defect 12): do not overwrite an active revision's fresh wall timer with an hours-old job started_at_utc.
     const QDateTime parsedStart = parseIsoUtc(doc.value(QStringLiteral("started_at_utc")).toString());
-    if (parsedStart.isValid()) {
+    if (parsedStart.isValid() && !m_revisionWallActive) {
         m_jobStartedUtc = parsedStart;
     }
 
@@ -2019,7 +2140,7 @@ bool AgentControlCentre::refreshFromDisk(bool force)
         m_lastStatusSeen = m_jobStatus;
         QFile s(QDir(m_jobDir).filePath(QStringLiteral("summary.md")));
         if (s.open(QIODevice::ReadOnly)) {
-            m_summaryView->setPlainText(QString::fromUtf8(s.readAll()));
+            m_summaryView->setPlainText(toPlainEditorialText(QString::fromUtf8(s.readAll())));
         }
         if (!m_workerProcessRunning) {
             m_pollTimer->stop(); // nothing will change until the editor acts; actions restart polling
@@ -2043,9 +2164,10 @@ void AgentControlCentre::setBusy(bool busy, const QString &text)
         m_jobStatus = QStringLiteral("running");
         m_viewingFinished = true;
         m_problemLabel->setVisible(false);
-        if (!m_jobElapsedWall.isValid()) {
-            m_jobElapsedWall.start();
-        }
+        // V1.8 (Defect 12): every new run or revision restarts the elapsed timer cleanly at 0:00.
+        m_revisionWallActive = true;
+        m_jobStartedUtc = QDateTime();
+        m_jobElapsedWall.restart();
         if (!m_elapsedClock->isActive()) {
             m_elapsedClock->start();
         }
@@ -2054,6 +2176,7 @@ void AgentControlCentre::setBusy(bool busy, const QString &text)
             m_pollTimer->start();
         }
     } else {
+        m_revisionWallActive = false;
         m_elapsedClock->stop();
         if (m_jobStatus == QLatin1String("running") && (m_jobDir.isEmpty() || !QFileInfo::exists(QDir(m_jobDir).filePath(QStringLiteral("job.json"))))) {
             // Worker terminated before writing job.json: never display an active production without a live worker.

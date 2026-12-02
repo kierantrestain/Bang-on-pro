@@ -51,12 +51,19 @@ struct PresetTriple
 const QVector<PresetTriple> &presetDefinitions()
 {
     static const QVector<PresetTriple> kDefs = {
-        // Editorial Tools
+        // Editorial Tools (complete Premiere Pro Section 5 tool strip)
         {"select_tool", "Tools", "Selection Tool", "V", "A", "S"},
-        {"razor_tool", "Tools", "Razor / Blade Tool", "C", "B", "X"},
         {"spacer_tool", "Tools", "Track Select Forward / Spacer Tool", "A", "Alt+Y", "M"},
         {"ripple_tool", "Tools", "Ripple Edit Tool", "B", "T", ""},
+        {"rolling_edit_tool", "Tools", "Rolling Edit Tool", "N", "", ""},
+        {"rate_stretch_tool", "Tools", "Rate Stretch Tool", "R", "", ""},
+        {"razor_tool", "Tools", "Razor / Blade Tool", "C", "B", "X"},
         {"slip_tool", "Tools", "Slip Tool", "Y", "U", ""},
+        {"slide_tool", "Tools", "Slide Tool", "U", "", ""},
+        {"pen_tool", "Tools", "Pen Tool", "P", "", ""},
+        {"hand_tool", "Tools", "Hand Tool", "H", "", ""},
+        {"zoom_tool", "Tools", "Zoom Tool", "Z", "", ""},
+        {"type_tool", "Tools", "Type Tool", "T", "", ""},
         {"multicam_tool", "Tools", "Multicam Switch Mode", "Shift+0", "Shift+M", ""},
 
         // Transport & Playback
@@ -68,8 +75,10 @@ const QVector<PresetTriple> &presetDefinitions()
         {"monitor_forward", "Playback", "Forward Shuttle (Alias)", "L", "L", "L"},
         {"monitor_seek_backward-one-frame", "Playback", "Step Back 1 Frame", "Left", "Left", "Left"},
         {"monitor_seek_forward-one-frame", "Playback", "Step Forward 1 Frame", "Right", "Right", "Right"},
-        {"monitor_seek_backward-one-second", "Playback", "Jump Back 1 Second", "Shift+Left", "Shift+Left", "Shift+Left"},
-        {"monitor_seek_forward-one-second", "Playback", "Jump Forward 1 Second", "Shift+Right", "Shift+Right", "Shift+Right"},
+        {"monitor_seek_backward_five_frames", "Playback", "Step Back 5 Frames", "Shift+Left", "", ""},
+        {"monitor_seek_forward_five_frames", "Playback", "Step Forward 5 Frames", "Shift+Right", "", ""},
+        {"monitor_seek_backward-one-second", "Playback", "Jump Back 1 Second", "Alt+Shift+Left", "Shift+Left", "Shift+Left"},
+        {"monitor_seek_forward-one-second", "Playback", "Jump Forward 1 Second", "Alt+Shift+Right", "Shift+Right", "Shift+Right"},
         {"seek_start", "Playback", "Go to Sequence Start", "Home", "Home", "Ctrl+Home"},
         {"seek_end", "Playback", "Go to Sequence End", "End", "End", "Ctrl+End"},
         {"seek_clip_start", "Playback", "Previous Edit / Clip Start", "Up", "Up", "Alt+Left"},
@@ -78,6 +87,8 @@ const QVector<PresetTriple> &presetDefinitions()
         // Marking & 3-Point Editing
         {"mark_in", "Marking & 3-Point", "Mark In", "I", "I", "I"},
         {"mark_out", "Marking & 3-Point", "Mark Out", "O", "O", "O"},
+        {"mark_clip", "Marking & 3-Point", "Mark Clip", "X", "", ""},
+        {"clear_in_out", "Marking & 3-Point", "Clear In and Out", "Alt+X", "", ""},
         {"insert_to_in_point", "Marking & 3-Point", "Insert Clip to Timeline", ",", "F9", "V"},
         {"overwrite_to_in_point", "Marking & 3-Point", "Overwrite Clip to Timeline", ".", "F10", "B"},
         {"remove_extract", "Marking & 3-Point", "Extract Zone (Ripple Delete)", "'", "Shift+Backspace", "Shift+X"},
@@ -86,10 +97,16 @@ const QVector<PresetTriple> &presetDefinitions()
         // Cutting & Timeline Editing
         {"cut_timeline_clip", "Editing", "Add Edit / Cut Clip at Playhead", "Ctrl+K", "Ctrl+B", "Shift+R"},
         {"cut_timeline_all_clips", "Editing", "Cut All Tracks at Playhead", "Ctrl+Shift+K", "Ctrl+Shift+B", "Ctrl+Shift+R"},
+        {"ripple_trim_prev_edit", "Editing", "Ripple Trim Previous Edit to Playhead", "Q", "", ""},
+        {"ripple_trim_next_edit", "Editing", "Ripple Trim Next Edit to Playhead", "W", "", ""},
+        {"extend_edit_to_playhead", "Editing", "Extend Selected Edit to Playhead", "E", "", ""},
         {"delete_timeline_clip", "Editing", "Delete Selected Clip", "Del", "Del", "Del"},
         {"delete_space", "Editing", "Ripple Delete Gap", "Shift+Del", "Shift+Del", "Alt+Backspace"},
-        {"group_clip", "Editing", "Group / Link Clips", "Ctrl+G", "Ctrl+Alt+L", "Ctrl+G"},
-        {"ungroup_clip", "Editing", "Ungroup / Unlink Clips", "Ctrl+Shift+G", "Ctrl+Shift+L", "Ctrl+Shift+G"},
+        {"link_unlink_clips", "Editing", "Link / Unlink Clips", "Ctrl+L", "", ""},
+        {"group_clip", "Editing", "Group Clips", "Ctrl+G", "Ctrl+Alt+L", "Ctrl+G"},
+        {"ungroup_clip", "Editing", "Ungroup Clips", "Ctrl+Shift+G", "Ctrl+Shift+L", "Ctrl+Shift+G"},
+        {"apply_default_video_transition", "Editing", "Apply Default Video Transition", "Ctrl+D", "", ""},
+        {"apply_default_audio_transition", "Editing", "Apply Default Audio Transition", "Ctrl+Shift+D", "", ""},
         {"clip_switch", "Editing", "Enable / Disable Clip", "Shift+E", "D", ""},
         {"snap", "Editing", "Toggle Timeline Snapping", "S", "N", ""},
         {"edit_item_speed", "Editing", "Speed / Duration", "Ctrl+R", "Ctrl+R", ""},
@@ -106,19 +123,27 @@ const QVector<PresetTriple> &presetDefinitions()
         {"keyframe_previous", "Markers & Keyframes", "Previous Keyframe", "Shift+J", "[", ""},
         {"keyframe_next", "Markers & Keyframes", "Next Keyframe", "Shift+K", "]", ""},
 
-        // View, Zoom & Export
+        // View, Zoom, Project & Export
         {"view_zoom_in", "View & Export", "Timeline Zoom In", "=", "Ctrl+=", "Ctrl++"},
         {"timeline_zoom_in", "View & Export", "Timeline Zoom In (Alias)", "=", "Ctrl+=", "Ctrl++"},
         {"view_zoom_out", "View & Export", "Timeline Zoom Out", "-", "Ctrl+-", "Ctrl+-"},
         {"timeline_zoom_out", "View & Export", "Timeline Zoom Out (Alias)", "-", "Ctrl+-", "Ctrl+-"},
         {"zoom_fit", "View & Export", "Zoom to Fit Sequence", "\\", "Shift+Z", "Ctrl+F"},
+        {"maximise_restore_panel", "View & Export", "Maximise / Restore Panel Under Cursor", "`", "", ""},
+        {"add_clip", "View & Export", "Import Media…", "Ctrl+I", "Ctrl+I", "Ctrl+I"},
+        {"new_sequence", "View & Export", "New Sequence…", "Ctrl+N", "Ctrl+N", "Ctrl+N"},
         {"switch_monitor", "View & Export", "Switch Source / Program Monitor", "Shift+2", "Q", "T"},
         {"effect_stack", "View & Export", "Show / Focus Effect Controls", "Shift+5", "", ""},
         {"effect_list", "View & Export", "Show / Focus Effects Library", "Shift+7", "", ""},
         {"project_render", "View & Export", "Export / Render Media…", "Ctrl+M", "Ctrl+Shift+E", "Ctrl+Return"},
 
-        // Bang On Pro Workspaces & AI Controls
-        {"bangonpro_toggle_ai", "Workspaces & AI", "Toggle AI Assistant Panel", "Alt+A", "Alt+A", "Alt+A"},
+        // Bang On Pro Workspaces & AI Agent Controls
+        {"bangonpro_toggle_ai", "Workspaces & AI", "Toggle Agents Panel", "Alt+A", "Alt+A", "Alt+A"},
+        {"bangonpro_focus_agent_prompt", "Workspaces & AI", "Focus Agent Prompt Box", "Ctrl+Shift+A", "Ctrl+Shift+A", "Ctrl+Shift+A"},
+        {"bangonpro_send_agent_request", "Workspaces & AI", "Send Agent Request", "Ctrl+Return", "Ctrl+Return", "Ctrl+Shift+Return"},
+        {"bangonpro_pause_resume_agents", "Workspaces & AI", "Pause / Resume Agents", "Alt+Shift+P", "Alt+Shift+P", "Alt+Shift+P"},
+        {"bangonpro_stop_agents", "Workspaces & AI", "Stop Agents", "Alt+Shift+S", "Alt+Shift+S", "Alt+Shift+S"},
+        {"bangonpro_undo_agent_step", "Workspaces & AI", "Undo Last Agent Step", "Alt+Shift+Z", "Alt+Shift+Z", "Alt+Shift+Z"},
         {"bangonpro_workspace_edit", "Workspaces & AI", "Workspace: Edit", "Alt+Shift+1", "Alt+Shift+1", "Alt+Shift+1"},
         {"bangonpro_workspace_multicam", "Workspaces & AI", "Workspace: Multicam", "Alt+Shift+2", "Alt+Shift+2", "Alt+Shift+2"},
         {"bangonpro_workspace_ai_first_cut", "Workspaces & AI", "Workspace: AI First Cut", "Alt+Shift+3", "Alt+Shift+3", "Alt+Shift+3"},

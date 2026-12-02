@@ -8,6 +8,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QStandardPaths>
@@ -39,6 +40,11 @@ TimelineCommandServer::~TimelineCommandServer()
 
 QString TimelineCommandServer::defaultSocketPath(const QString &instanceName)
 {
+    const QString envPath = qEnvironmentVariable("BANGONPRO_TIMELINE_SOCKET").trimmed();
+    if (!envPath.isEmpty()) {
+        QDir().mkpath(QFileInfo(envPath).absolutePath());
+        return envPath;
+    }
     QString baseDir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (baseDir.isEmpty()) {
         baseDir = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
@@ -159,6 +165,16 @@ QString TimelineCommandServer::socketPath() const
 int TimelineCommandServer::activeClientCount() const
 {
     return m_clientBuffers.size();
+}
+
+void TimelineCommandServer::setPlayheadProvider(std::function<int()> provider)
+{
+    m_playheadProvider = std::move(provider);
+}
+
+void TimelineCommandServer::setLiveStateProvider(std::function<QJsonObject()> provider)
+{
+    m_liveStateProvider = std::move(provider);
 }
 
 void TimelineCommandServer::handleNewConnection()
@@ -352,6 +368,25 @@ QByteArray TimelineCommandServer::dispatchLine(const QByteArray &line)
         TimelineCommandResponse parsed;
         if (TimelineCommandEngine::responseFromJson(respDoc.object(), &parsed)) {
             Q_EMIT requestProcessed(parsed.requestId, parsed.status);
+            if (parsed.status == CommandStatus::Ok && parseErr.error == QJsonParseError::NoError && doc.isObject()) {
+                const QJsonObject reqObj = doc.object();
+                if (!reqObj.value(QStringLiteral("dry_run")).toBool(false) && !reqObj.value(QStringLiteral("requires_approval")).toBool(false)) {
+                    int focusFrame = -1;
+                    const QJsonArray ops = reqObj.value(QStringLiteral("operations")).toArray();
+                    for (const QJsonValue &ov : ops) {
+                        const QJsonObject fr = ov.toObject().value(QStringLiteral("frame_range")).toObject();
+                        if (fr.contains(QStringLiteral("timeline_start"))) {
+                            focusFrame = fr.value(QStringLiteral("timeline_start")).toInt(-1);
+                            if (focusFrame >= 0) {
+                                break;
+                            }
+                        }
+                    }
+                    const QString role = reqObj.value(QStringLiteral("agent_role")).toString(QStringLiteral("director"));
+                    const QString label = reqObj.value(QStringLiteral("transaction_label")).toString();
+                    Q_EMIT batchAppliedAtFrame(parsed.requestId, role, label, focusFrame);
+                }
+            }
         }
     }
 
@@ -438,6 +473,62 @@ QByteArray TimelineCommandServer::handleRpcControlRequest(const QJsonObject &obj
         const TimelineCommandResponse resp = m_engine->redoLastTransaction(actor);
         Q_EMIT requestProcessed(resp.requestId, resp.status);
         return QJsonDocument(TimelineCommandEngine::responseToJson(resp)).toJson(QJsonDocument::Compact);
+    }
+    if (method == QStringLiteral("seek_playhead")) {
+        const int frame = qMax(0, obj.value(QStringLiteral("frame")).toInt(0));
+        Q_EMIT seekPlayheadRequested(frame);
+        QJsonObject out;
+        out.insert(QStringLiteral("api_version"), QString::fromLatin1(kTimelineApiVersion));
+        out.insert(QStringLiteral("request_id"), reqId);
+        out.insert(QStringLiteral("status"), commandStatusToString(CommandStatus::Ok));
+        out.insert(QStringLiteral("current_revision"), m_engine->currentRevision());
+        out.insert(QStringLiteral("playhead_frame"), m_playheadProvider ? m_playheadProvider() : frame);
+        return QJsonDocument(out).toJson(QJsonDocument::Compact);
+    }
+    if (method == QStringLiteral("get_playhead")) {
+        QJsonObject out;
+        out.insert(QStringLiteral("api_version"), QString::fromLatin1(kTimelineApiVersion));
+        out.insert(QStringLiteral("request_id"), reqId);
+        out.insert(QStringLiteral("status"), commandStatusToString(CommandStatus::Ok));
+        out.insert(QStringLiteral("current_revision"), m_engine->currentRevision());
+        out.insert(QStringLiteral("playhead_frame"), m_playheadProvider ? m_playheadProvider() : 0);
+        return QJsonDocument(out).toJson(QJsonDocument::Compact);
+    }
+    if (method == QStringLiteral("live_status")) {
+        QJsonObject out;
+        out.insert(QStringLiteral("api_version"), QString::fromLatin1(kTimelineApiVersion));
+        out.insert(QStringLiteral("request_id"), reqId);
+        out.insert(QStringLiteral("status"), commandStatusToString(CommandStatus::Ok));
+        out.insert(QStringLiteral("current_revision"), m_engine->currentRevision());
+        out.insert(QStringLiteral("playhead_frame"), m_playheadProvider ? m_playheadProvider() : 0);
+        out.insert(QStringLiteral("live"), m_liveStateProvider ? m_liveStateProvider() : QJsonObject{});
+        return QJsonDocument(out).toJson(QJsonDocument::Compact);
+    }
+    if (method == QStringLiteral("live_pause") || method == QStringLiteral("live_resume") || method == QStringLiteral("live_stop")) {
+        Q_EMIT liveControlRequested(method);
+        QJsonObject out;
+        out.insert(QStringLiteral("api_version"), QString::fromLatin1(kTimelineApiVersion));
+        out.insert(QStringLiteral("request_id"), reqId);
+        out.insert(QStringLiteral("status"), commandStatusToString(CommandStatus::Ok));
+        out.insert(QStringLiteral("current_revision"), m_engine->currentRevision());
+        out.insert(QStringLiteral("live"), m_liveStateProvider ? m_liveStateProvider() : QJsonObject{});
+        return QJsonDocument(out).toJson(QJsonDocument::Compact);
+    }
+    if (method == QStringLiteral("live_execute")) {
+        const QJsonObject batchObj = obj.value(QStringLiteral("batch")).toObject();
+        const int stepDelayMs = qMax(0, obj.value(QStringLiteral("step_delay_ms")).toInt(300));
+        if (batchObj.isEmpty()) {
+            return makeErrorEnvelope(reqId, CommandStatus::ValidationError, m_engine->currentRevision(),
+                                     QStringLiteral("live_execute requires a non-empty 'batch' object"));
+        }
+        Q_EMIT liveBatchRequested(batchObj, stepDelayMs);
+        QJsonObject out;
+        out.insert(QStringLiteral("api_version"), QString::fromLatin1(kTimelineApiVersion));
+        out.insert(QStringLiteral("request_id"), reqId);
+        out.insert(QStringLiteral("status"), commandStatusToString(CommandStatus::Ok));
+        out.insert(QStringLiteral("current_revision"), m_engine->currentRevision());
+        out.insert(QStringLiteral("live"), m_liveStateProvider ? m_liveStateProvider() : QJsonObject{});
+        return QJsonDocument(out).toJson(QJsonDocument::Compact);
     }
 
     return makeErrorEnvelope(reqId, CommandStatus::ValidationError, m_engine->currentRevision(), QStringLiteral("Unknown rpc_method '%1'").arg(method));

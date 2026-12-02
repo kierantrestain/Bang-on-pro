@@ -784,6 +784,60 @@ private Q_SLOTS:
         QCOMPARE(acc.engineBadgeText(), QStringLiteral("Subscription AI"));
         QCOMPARE(acc.elapsedText(), QStringLiteral("1:32"));
     }
+
+    void plainEditorialTextJumpFixAndRevisionTimerReset()
+    {
+        // T9 / Defect 11: raw markdown and internal codes never reach the user raw.
+        const QString cleaned = AgentControlCentre::toPlainEditorialText(
+            QStringLiteral("## **Summary**\nRESIDUAL_DEAD_AIR at `0:12.5` (BRIEF_CLARIFICATION)\n| a | b |\n|---|---|\n| 1 | 2 |"));
+        QVERIFY(!cleaned.contains(QStringLiteral("##")));
+        QVERIFY(!cleaned.contains(QStringLiteral("**")));
+        QVERIFY(!cleaned.contains(QStringLiteral("`")));
+        QVERIFY(!cleaned.contains(QStringLiteral("RESIDUAL_DEAD_AIR")));
+        QVERIFY(!cleaned.contains(QStringLiteral("BRIEF_CLARIFICATION")));
+        QVERIFY(cleaned.contains(QStringLiteral("Long pause left in the edit")));
+
+        QCOMPARE(AgentControlCentre::extractTimecodeSeconds(QStringLiteral("Long pause at 1:15.5")), 75.5);
+        QCOMPARE(AgentControlCentre::extractTimecodeSeconds(QStringLiteral("No timecode here")), -1.0);
+
+        // Jump to and Fix signals on review items
+        QTemporaryDir tmp;
+        AgentControlCentre acc;
+        acc.setActiveJobDir(tmp.path());
+        QJsonObject job = sampleJob(QStringLiteral("completed_with_errors"));
+        QJsonObject agents = job.value(QStringLiteral("agents")).toObject();
+        QJsonObject qc = agents.value(QStringLiteral("quality_control")).toObject();
+        qc.insert(QStringLiteral("review_items"), QJsonArray{QStringLiteral("RESIDUAL_DEAD_AIR at 0:18")});
+        agents.insert(QStringLiteral("quality_control"), qc);
+        job.insert(QStringLiteral("agents"), agents);
+        acc.loadJobStatus(job);
+
+        QSignalSpy jumpSpy(&acc, &AgentControlCentre::jumpToTimecodeRequested);
+        QSignalSpy fixSpy(&acc, &AgentControlCentre::fixIssueRequested);
+        auto *list = acc.findChild<QListWidget *>(QStringLiteral("acc_review"));
+        QVERIFY(list != nullptr && list->count() >= 1);
+        for (int i = 0; i < list->count(); ++i) {
+            if (list->item(i)->text().contains(QStringLiteral("0:18"))) {
+                list->setCurrentRow(i);
+                break;
+            }
+        }
+        auto *jumpBtn = acc.findChild<QPushButton *>(QStringLiteral("acc_review_jump"));
+        auto *fixBtn = acc.findChild<QPushButton *>(QStringLiteral("acc_review_fix"));
+        QVERIFY(jumpBtn != nullptr && fixBtn != nullptr);
+        jumpBtn->click();
+        QCOMPARE(jumpSpy.count(), 1);
+        QCOMPARE(jumpSpy.takeFirst().at(0).toDouble(), 18.0);
+        fixBtn->click();
+        QCOMPARE(fixSpy.count(), 1);
+
+        // Defect 12: starting a revision resets the elapsed timer even if job.json has an hours-old started_at_utc.
+        acc.setBusy(true, QStringLiteral("Revising"));
+        QJsonObject oldStartJob = sampleJob(QStringLiteral("running"));
+        oldStartJob.insert(QStringLiteral("started_at_utc"), QDateTime::currentDateTimeUtc().addSecs(-9000).toString(Qt::ISODateWithMs));
+        acc.loadJobStatus(oldStartJob);
+        QVERIFY2(acc.elapsedText().startsWith(QStringLiteral("0:")), qPrintable(acc.elapsedText()));
+    }
 };
 
 QTEST_MAIN(TestAgentControlCentre)

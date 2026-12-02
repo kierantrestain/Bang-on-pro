@@ -9,11 +9,13 @@
 
 #include <QByteArray>
 #include <QHash>
+#include <QJsonObject>
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QObject>
 #include <QString>
 #include <QtGlobal>
+#include <functional>
 
 class QTimer;
 
@@ -55,10 +57,20 @@ public:
     QString socketPath() const;
     int activeClientCount() const;
 
+    /** @brief Optional callback returning the live timeline playhead frame (used by get_playhead / live_status). */
+    void setPlayheadProvider(std::function<int()> provider);
+
+    /** @brief Optional callback returning live step-executor status JSON (running, paused, steps, follow_agents). */
+    void setLiveStateProvider(std::function<QJsonObject()> provider);
+
 Q_SIGNALS:
     void clientConnected();
     void clientDisconnected();
     void requestProcessed(const QString &requestId, CommandStatus status);
+    void batchAppliedAtFrame(const QString &requestId, const QString &agentRole, const QString &label, int focusFrame);
+    void seekPlayheadRequested(int frame);
+    void liveControlRequested(const QString &action);
+    void liveBatchRequested(const QJsonObject &batchObj, int stepDelayMs);
     void protocolError(const QString &message);
 
 private Q_SLOTS:
@@ -81,6 +93,8 @@ private:
     QHash<QLocalSocket *, QByteArray> m_clientBuffers;
     QHash<QLocalSocket *, QTimer *> m_clientIdleTimers;
     QSet<QLocalSocket *> m_rejectedClients;
+    std::function<int()> m_playheadProvider;
+    std::function<QJsonObject()> m_liveStateProvider;
 };
 
 } // namespace BangOnPro

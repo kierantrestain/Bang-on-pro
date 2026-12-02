@@ -458,6 +458,36 @@ void BangOnProIntegration::setupEngine()
     // Single authorised writer: every AI edit goes through this engine into the live Kdenlive timeline.
     m_engine = std::make_unique<TimelineCommandEngine>(std::make_shared<KdenliveTimelineBridge>());
     m_server = std::make_unique<TimelineCommandServer>(m_engine.get());
+    m_server->setPlayheadProvider([this]() { return currentPlayheadFrame(); });
+    m_server->setLiveStateProvider([this]() { return liveExecutionStateJson(); });
+    connect(m_server.get(), &TimelineCommandServer::seekPlayheadRequested, this, &BangOnProIntegration::seekTimelineToFrame);
+    connect(m_server.get(), &TimelineCommandServer::liveBatchRequested, this, &BangOnProIntegration::startLiveExecution);
+    connect(m_server.get(), &TimelineCommandServer::liveControlRequested, this, [this](const QString &action) {
+        if (action == QLatin1String("live_pause")) {
+            setLivePaused(true);
+        } else if (action == QLatin1String("live_resume")) {
+            setLivePaused(false);
+        } else if (action == QLatin1String("live_stop")) {
+            stopLiveExecution();
+        }
+    });
+    connect(m_server.get(), &TimelineCommandServer::batchAppliedAtFrame, this,
+            [this](const QString &, const QString &role, const QString &label, int focusFrame) {
+                if (m_liveFollowAgents && focusFrame >= 0) {
+                    seekTimelineToFrame(focusFrame);
+                }
+                if (m_aiWidget != nullptr) {
+                    m_aiWidget->setCanUndo(m_engine->canUndo());
+                    if (!label.isEmpty()) {
+                        m_aiWidget->appendActivityLog(role, label);
+                    }
+                }
+            });
+
+    m_liveStepTimer = new QTimer(this);
+    m_liveStepTimer->setSingleShot(true);
+    connect(m_liveStepTimer, &QTimer::timeout, this, &BangOnProIntegration::executeNextLiveStep);
+
     QString err;
     if (!m_server->start(QString(), &err)) {
         qWarning("Bang On Pro: Timeline Command IPC server disabled: %s", qPrintable(err));
@@ -495,6 +525,10 @@ void BangOnProIntegration::setupAiDock()
     connect(m_aiWidget, &AiAssistantDock::providerSettingsRequested, this, &BangOnProIntegration::openExternalProviderSettings);
     connect(m_aiWidget, &AiAssistantDock::modelManagerRequested, this, &BangOnProIntegration::openModelManager);
     connect(m_aiWidget, &AiAssistantDock::clearCacheRequested, this, &BangOnProIntegration::clearTemporaryCaches);
+    connect(m_aiWidget, &AiAssistantDock::followAgentsChanged, this, [this](bool enabled) { m_liveFollowAgents = enabled; });
+    connect(m_aiWidget, &AiAssistantDock::liveSpeedChanged, this, [this](int delayMs) { m_liveStepDelayMs = qMax(0, delayMs); });
+    connect(m_aiWidget, &AiAssistantDock::livePauseToggled, this, &BangOnProIntegration::setLivePaused);
+    connect(m_aiWidget, &AiAssistantDock::liveStopRequested, this, &BangOnProIntegration::stopLiveExecution);
     connect(m_engine.get(), &TimelineCommandEngine::revisionChanged, m_aiWidget, &AiAssistantDock::setTimelineRevision);
 }
 
@@ -859,6 +893,13 @@ void BangOnProIntegration::setupAgentControlCentre()
     connect(m_agentCentre, &AgentControlCentre::openDraftProjectRequested, this, [this](const QString &path) {
         m_lastKdenliveProjectPath = path;
         openLastGeneratedProject();
+    });
+    connect(m_agentCentre, &AgentControlCentre::jumpToTimecodeRequested, this, [this](double seconds) {
+        const double fps = (Core::self() && Core::self()->getCurrentFps() > 0.0) ? Core::self()->getCurrentFps() : 25.0;
+        seekTimelineToFrame(qMax(0, qRound(seconds * fps)));
+    });
+    connect(m_agentCentre, &AgentControlCentre::fixIssueRequested, this, [this](const QString &jobDir, const QString &instruction) {
+        runDepartmentCommand({QStringLiteral("revise"), jobDir, instruction}, jobDir, QStringLiteral("Fixing: %1").arg(instruction));
     });
     connect(m_agentCentre, &AgentControlCentre::jobFinished, this, [this](const QString &jobDir, const QString &status) {
         m_aiWidget->appendActivityLog(QStringLiteral("department"), QStringLiteral("Job %1 finished: %2").arg(QFileInfo(jobDir).fileName(), status));
@@ -2344,13 +2385,52 @@ void BangOnProIntegration::setupMenu()
 
     if (m_aiDock) {
         QAction *toggleAi = m_aiDock->toggleViewAction();
-        toggleAi->setText(QStringLiteral("AI Assistant Panel"));
+        toggleAi->setText(QStringLiteral("Agents Panel"));
         toggleAi->setObjectName(QStringLiteral("bangonpro_toggle_ai"));
         if (kdenliveWin && kdenliveWin->actionCollection()) {
             kdenliveWin->actionCollection()->addAction(QStringLiteral("bangonpro_toggle_ai"), toggleAi);
         }
         menu->addAction(toggleAi);
     }
+
+    // V1.8 Agent shortcuts (Master Prompt §5) registered in KActionCollection so ShortcutPresetManager binds them.
+    auto addAgentAction = [this, menu, kdenliveWin](const QString &id, const QString &label, const std::function<void()> &fn) {
+        QAction *act = menu->addAction(label);
+        act->setObjectName(id);
+        if (kdenliveWin && kdenliveWin->actionCollection()) {
+            kdenliveWin->actionCollection()->addAction(id, act);
+        }
+        connect(act, &QAction::triggered, this, [fn]() { fn(); });
+    };
+    addAgentAction(QStringLiteral("bangonpro_focus_agent_prompt"), QStringLiteral("Focus Agent Prompt Box"), [this]() {
+        if (m_aiDock) {
+            m_aiDock->show();
+            m_aiDock->raise();
+        }
+        if (m_aiWidget) {
+            m_aiWidget->focusPromptInput();
+        }
+    });
+    addAgentAction(QStringLiteral("bangonpro_send_agent_request"), QStringLiteral("Send Agent Request"), [this]() {
+        if (m_aiWidget && !m_aiWidget->instructionText().trimmed().isEmpty()) {
+            startProposal(m_aiWidget->instructionText(), m_aiWidget->selectedProfileId(), m_aiWidget->customProfilePath());
+        }
+    });
+    addAgentAction(QStringLiteral("bangonpro_pause_resume_agents"), QStringLiteral("Pause / Resume Agents"), [this]() {
+        if (m_liveRunning) {
+            setLivePaused(!m_livePaused);
+        } else if (!m_deptJobDir.isEmpty()) {
+            pauseDepartmentJob(m_deptJobDir);
+        }
+    });
+    addAgentAction(QStringLiteral("bangonpro_stop_agents"), QStringLiteral("Stop Agents"), [this]() {
+        if (m_liveRunning) {
+            stopLiveExecution();
+        } else {
+            cancelTask();
+        }
+    });
+    addAgentAction(QStringLiteral("bangonpro_undo_agent_step"), QStringLiteral("Undo Last Agent Step"), [this]() { undoLast(); });
     if (m_transcriptDock) {
         QAction *toggleTranscript = m_transcriptDock->toggleViewAction();
         toggleTranscript->setText(QStringLiteral("Transcript"));
@@ -2867,10 +2947,192 @@ void BangOnProIntegration::handleProposalFinished(int exitCode, int exitStatus)
 
 void BangOnProIntegration::seekTimelineToFrame(int frame)
 {
+    m_lastPlayheadFrame = qMax(0, frame);
     if (Core::self() && Core::self()->monitorManager()) {
         Core::self()->monitorManager()->activateMonitor(Kdenlive::ProjectMonitor);
-        Core::self()->seekMonitor(Kdenlive::ProjectMonitor, qMax(0, frame));
+        Core::self()->seekMonitor(Kdenlive::ProjectMonitor, m_lastPlayheadFrame);
     }
+}
+
+int BangOnProIntegration::currentPlayheadFrame() const
+{
+    if (Core::self() && Core::self()->monitorManager()) {
+        return qMax(0, Core::self()->getMonitorPosition(Kdenlive::ProjectMonitor));
+    }
+    return m_lastPlayheadFrame;
+}
+
+void BangOnProIntegration::startLiveExecution(const QJsonObject &batchObj, int stepDelayMs)
+{
+    stopLiveExecution();
+
+    TimelineCommandBatch fullBatch;
+    QString parseErr;
+    if (!TimelineCommandEngine::batchFromJson(batchObj, &fullBatch, &parseErr) || fullBatch.operations.isEmpty()) {
+        if (m_aiWidget != nullptr) {
+            m_aiWidget->appendActivityLog(QStringLiteral("live-view"),
+                                          QStringLiteral("Could not start live editing: %1").arg(parseErr.isEmpty() ? QStringLiteral("empty batch") : parseErr),
+                                          QStringLiteral("ERROR"));
+        }
+        return;
+    }
+
+    // Partition setup operations into step 1, then each editorial/finishing operation into its own atomic,
+    // individually undoable step transaction so T6 live view can follow, pause within 1 step, stop cleanly,
+    // and undo exactly one agent step at a time.
+    static const QSet<QString> kSetupOps{QStringLiteral("create_sequence"), QStringLiteral("import_media"), QStringLiteral("create_track")};
+    QVector<TimelineCommandBatch> steps;
+    TimelineCommandBatch setupBatch = fullBatch;
+    setupBatch.operations.clear();
+    setupBatch.requiresApproval = false;
+    setupBatch.dryRun = false;
+
+    int editIdx = 0;
+    for (const TimelineOperation &op : fullBatch.operations) {
+        if (kSetupOps.contains(op.type) && steps.isEmpty()) {
+            setupBatch.operations.append(op);
+            continue;
+        }
+        if (!setupBatch.operations.isEmpty()) {
+            setupBatch.requestId = fullBatch.requestId + QStringLiteral("_setup");
+            setupBatch.transactionLabel = QStringLiteral("Setup: prepare sequence and tracks");
+            steps.append(setupBatch);
+            setupBatch.operations.clear();
+        }
+        ++editIdx;
+        TimelineCommandBatch stepBatch = fullBatch;
+        stepBatch.requestId = QStringLiteral("%1_step_%2").arg(fullBatch.requestId).arg(editIdx);
+        stepBatch.operations = {op};
+        stepBatch.requiresApproval = false;
+        stepBatch.dryRun = false;
+        const QString reason = op.rationale.trimmed().isEmpty() ? op.type : op.rationale.trimmed();
+        stepBatch.transactionLabel = QStringLiteral("%1: %2").arg(fullBatch.agentRole.isEmpty() ? QStringLiteral("Agent") : fullBatch.agentRole, reason);
+        steps.append(stepBatch);
+    }
+    if (!setupBatch.operations.isEmpty()) {
+        setupBatch.requestId = fullBatch.requestId + QStringLiteral("_setup");
+        setupBatch.transactionLabel = QStringLiteral("Setup: prepare sequence and tracks");
+        steps.append(setupBatch);
+    }
+
+    m_liveSteps = steps;
+    m_liveStepIndex = 0;
+    m_liveStepDelayMs = qMax(0, stepDelayMs);
+    m_liveRunning = !m_liveSteps.isEmpty();
+    m_livePaused = false;
+
+    if (m_aiWidget != nullptr) {
+        m_aiWidget->setLiveExecutionState(m_liveRunning, false, 0, m_liveSteps.size(), QStringLiteral("Starting live edit…"));
+    }
+    if (m_liveRunning && m_liveStepTimer != nullptr) {
+        m_liveStepTimer->start(0);
+    }
+}
+
+void BangOnProIntegration::executeNextLiveStep()
+{
+    if (!m_liveRunning || m_livePaused || m_liveStepIndex >= m_liveSteps.size()) {
+        if (m_liveRunning && !m_livePaused && m_liveStepIndex >= m_liveSteps.size()) {
+            const int total = m_liveSteps.size();
+            m_liveRunning = false;
+            m_liveSteps.clear();
+            if (m_aiWidget != nullptr) {
+                m_aiWidget->setLiveExecutionState(false, false, total, total);
+                m_aiWidget->setCanUndo(m_engine->canUndo());
+            }
+        }
+        return;
+    }
+
+    TimelineCommandBatch stepBatch = m_liveSteps.at(m_liveStepIndex);
+    stepBatch.expectedRevision = m_engine->currentRevision();
+    const TimelineCommandResponse resp = m_engine->executeBatch(stepBatch);
+    ++m_liveStepIndex;
+
+    int focusFrame = -1;
+    for (const TimelineOperation &op : stepBatch.operations) {
+        if (op.frameRange.timelineStart > 0 || op.type == QLatin1String("place_clip") || op.type == QLatin1String("add_marker") ||
+            op.type == QLatin1String("add_caption")) {
+            focusFrame = op.frameRange.timelineStart;
+            break;
+        }
+    }
+    if (resp.status == CommandStatus::Ok && m_liveFollowAgents && focusFrame >= 0) {
+        seekTimelineToFrame(focusFrame);
+    }
+    if (m_aiWidget != nullptr) {
+        m_aiWidget->setCanUndo(m_engine->canUndo());
+        m_aiWidget->appendActivityLog(stepBatch.agentRole,
+                                      resp.status == CommandStatus::Ok ? stepBatch.transactionLabel
+                                                                       : QStringLiteral("%1 (%2)").arg(stepBatch.transactionLabel, resp.errorMessage),
+                                      resp.status == CommandStatus::Ok ? QStringLiteral("INFO") : QStringLiteral("ERROR"));
+        m_aiWidget->setLiveExecutionState(true, m_livePaused, m_liveStepIndex, m_liveSteps.size(), stepBatch.transactionLabel);
+    }
+
+    if (resp.status != CommandStatus::Ok) {
+        stopLiveExecution();
+        return;
+    }
+    if (m_liveStepIndex >= m_liveSteps.size()) {
+        const int total = m_liveSteps.size();
+        m_liveRunning = false;
+        m_liveSteps.clear();
+        if (m_aiWidget != nullptr) {
+            m_aiWidget->setLiveExecutionState(false, false, total, total);
+        }
+        return;
+    }
+    if (!m_livePaused && m_liveStepTimer != nullptr) {
+        m_liveStepTimer->start(m_liveStepDelayMs);
+    }
+}
+
+void BangOnProIntegration::setLivePaused(bool paused)
+{
+    if (!m_liveRunning) {
+        return;
+    }
+    m_livePaused = paused;
+    if (m_liveStepTimer != nullptr) {
+        if (paused) {
+            m_liveStepTimer->stop();
+        } else {
+            m_liveStepTimer->start(m_liveStepDelayMs);
+        }
+    }
+    if (m_aiWidget != nullptr) {
+        m_aiWidget->setLiveExecutionState(true, m_livePaused, m_liveStepIndex, m_liveSteps.size());
+    }
+}
+
+void BangOnProIntegration::stopLiveExecution()
+{
+    if (m_liveStepTimer != nullptr) {
+        m_liveStepTimer->stop();
+    }
+    const int done = m_liveStepIndex;
+    const int total = m_liveSteps.size();
+    m_liveRunning = false;
+    m_livePaused = false;
+    m_liveSteps.clear();
+    m_liveStepIndex = 0;
+    if (m_aiWidget != nullptr) {
+        m_aiWidget->setLiveExecutionState(false, false, done, total);
+        m_aiWidget->setCanUndo(m_engine ? m_engine->canUndo() : false);
+    }
+}
+
+QJsonObject BangOnProIntegration::liveExecutionStateJson() const
+{
+    return QJsonObject{{QStringLiteral("running"), m_liveRunning},
+                       {QStringLiteral("paused"), m_livePaused},
+                       {QStringLiteral("completed_steps"), m_liveStepIndex},
+                       {QStringLiteral("total_steps"), m_liveSteps.size()},
+                       {QStringLiteral("follow_agents"), m_liveFollowAgents},
+                       {QStringLiteral("step_delay_ms"), m_liveStepDelayMs},
+                       {QStringLiteral("playhead_frame"), currentPlayheadFrame()},
+                       {QStringLiteral("can_undo"), m_engine ? m_engine->canUndo() : false},
+                       {QStringLiteral("undo_depth"), m_engine ? m_engine->undoDepth() : 0}};
 }
 
 void BangOnProIntegration::applyTranscriptEdits(const QJsonObject &editedTranscriptJson)
