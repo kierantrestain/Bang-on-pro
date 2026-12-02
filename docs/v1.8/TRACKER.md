@@ -4,6 +4,9 @@ Resumable record of the V1.8 work ("Premiere Pro for AI agents"). Specifications
 the Fix Report (attached to the V1.8 brief), plus the V1.8 engineering brief. Update this file with every
 checkpoint commit. **Never mark a gate passed without the evidence file it names.**
 
+**Continuing this work? Start with [`HANDOFF.md`](HANDOFF.md)**: the current state, the environment, and exactly what is
+left, in order.
+
 - **Branch:** `bangonpro/v1.8-integration` (from `bangonpro/v1.7-release` @ `1dc5f3dc9`, plus `ffe0f7819`
   "Fix macOS long-form pause edge cases" cherry-picked from `feat/v17-macos-pause-closeout`).
 - **Not merged:** `claude/project-thread-9v42xx` (`33c9266e7`, production reliability, 35 commits behind
