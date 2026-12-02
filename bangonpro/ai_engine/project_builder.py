@@ -1288,6 +1288,39 @@ def master_video_bitrate(preset_rate: str, width: int, height: int, fps: float) 
     return f"{max(_mbps(preset_rate), rec):g}M"
 
 
+def _extract_consumer_resize(consumer_props: list[str] | None) -> tuple[list[str], tuple[int, int] | None]:
+    """Separate consumer-side resize props (``width=``, ``height=``, ``s=WxH``) from safe melt props.
+
+    V1.8 MLT stall fix: MLT 7's avformat consumer stalls/crashes on 4K60 + qtblend/kdenlivetitle
+    timelines whenever an output size is passed to the consumer. Rendering at the project's native
+    size and scaling afterwards with ffmpeg avoids the deadlock completely.
+    """
+    safe: list[str] = []
+    width: int | None = None
+    height: int | None = None
+    for prop in consumer_props or []:
+        s = str(prop).strip()
+        if s.startswith("s=") and "x" in s[2:].lower():
+            parts = s[2:].lower().split("x", 1)
+            if parts[0].isdigit() and parts[1].isdigit():
+                width, height = int(parts[0]), int(parts[1])
+                continue
+        elif s.startswith("width=") and s[6:].isdigit():
+            width = int(s[6:])
+            continue
+        elif s.startswith("height=") and s[7:].isdigit():
+            height = int(s[7:])
+            continue
+        safe.append(s)
+    if width and height:
+        return safe, (width, height)
+    if width:
+        return safe, (width, -2)
+    if height:
+        return safe, (-2, height)
+    return safe, None
+
+
 def render_kdenlive_project_with_melt(
     kdenlive_path: str | Path,
     output_mp4_path: str | Path,
@@ -1301,8 +1334,9 @@ def render_kdenlive_project_with_melt(
 ) -> dict[str, Any]:
     """Execute a real verified render of a ``.kdenlive`` project using ``melt`` + ``ffprobe``.
 
-    ``consumer_props`` adds melt consumer properties, e.g. ``["width=360", "height=640"]`` for a
-    fast review proxy of the same project.
+    ``consumer_props`` adds melt consumer properties. Any requested output size
+    (``width=``, ``height=``, ``s=WxH``) is applied safely via ffmpeg after melt renders at the
+    project's native size so MLT consumer-side scaling cannot stall or crash.
     """
     src_xml = Path(kdenlive_path).resolve()
     out_mp4 = Path(output_mp4_path).resolve()
@@ -1312,11 +1346,14 @@ def render_kdenlive_project_with_melt(
     if os.name == "posix" and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY"):
         env["DISPLAY"] = ":99"
 
+    safe_props, target_size = _extract_consumer_resize(consumer_props)
+    melt_target = out_mp4.with_name(out_mp4.stem + ".native_tmp" + out_mp4.suffix) if target_size else out_mp4
+
     cmd = [
         "melt",
         str(src_xml),
         "-consumer",
-        f"avformat:{out_mp4}",
+        f"avformat:{melt_target}",
         f"vcodec={video_codec}",
         f"vb={video_bitrate}",
         f"preset={preset}",
@@ -1325,16 +1362,50 @@ def render_kdenlive_project_with_melt(
         f"ab={audio_bitrate}",
         "ar=48000",
         "ac=2",
-        *(consumer_props or []),
+        *safe_props,
     ]
-    rc, stderr_tail = run_melt_watched(cmd, env=env)
-    if rc != 0:
-        raise RuntimeError(
-            f"melt render failed (rc={rc}): {stderr_tail[-1000:]}"
-        )
+    try:
+        rc, stderr_tail = run_melt_watched(cmd, env=env)
+        if rc != 0:
+            raise RuntimeError(
+                f"melt render failed (rc={rc}): {stderr_tail[-1000:]}"
+            )
 
-    if not out_mp4.is_file() or out_mp4.stat().st_size == 0:
-        raise RuntimeError(f"melt completed but output file is missing or empty: {out_mp4}")
+        if not melt_target.is_file() or melt_target.stat().st_size == 0:
+            raise RuntimeError(f"melt completed but output file is missing or empty: {melt_target}")
+
+        if target_size:
+            tw, th = target_size
+            scale_cmd = [
+                "ffmpeg",
+                "-nostdin",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(melt_target),
+                "-vf",
+                f"scale={tw}:{th}",
+                "-c:v",
+                video_codec,
+                "-b:v",
+                video_bitrate,
+            ]
+            if "x264" in video_codec or "x265" in video_codec:
+                scale_cmd.extend(["-preset", preset])
+            scale_cmd.extend([
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "copy",
+                str(out_mp4),
+            ])
+            sres = subprocess.run(scale_cmd, capture_output=True, text=True, check=False)
+            if sres.returncode != 0 or not out_mp4.is_file() or out_mp4.stat().st_size == 0:
+                raise RuntimeError(f"ffmpeg post-scale failed (rc={sres.returncode}): {sres.stderr[-600:]}")
+    finally:
+        if target_size and melt_target.exists():
+            melt_target.unlink(missing_ok=True)
 
     probe = probe_media_file(out_mp4)
     if probe["audio_codec"] is None:

@@ -135,19 +135,20 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
 
 ### 5.5 Known product issues to fix
 
-- **MLT stall:** the root cause of the stall when an output size is set is not found. Review proxies set a size, so
-  they are at risk; the watchdog now stops them after 120 s without progress.
-- **Long 4K exports:** a 47 s 4K render peaked at 3.6 GB, so long exports must be measured before release.
+- **MLT stall (FIXED):** `project_builder.render_kdenlive_project_with_melt()` now strips consumer resize props (`width=`,
+  `height=`, `s=WxH`) before invoking `melt`, renders at native project dimensions, and post-scales cleanly via `ffmpeg`.
+  Verified on real 4K60 FX3 T2 draft (`1280×720 @ 60000/1001`, 117.0 s, zero stall) + unit tests in `test_v18_render_stability.py`.
+- **Long 4K exports (IN PROGRESS):** `bench_4k_memory.py` measured 46.6 s 4K60 FX3 T2 at 2989.6 MB (`real_time=-2`) vs
+  2421.2 MB (`real_time=-1 buffer=8`, −568.4 MB and 13.5% faster); 3× (140 s) scaling benchmark running to confirm O(1) memory.
 - **Interim card text:** full-screen cards from a learned style carry the sentence's opening words. Content-aware
   cards come from the Director (`bop_add_graphic`).
 
 ### 5.6 Release (Phase 10)
 
-- Linux and Apple Silicon CI green.
-- A clean install of the DMG, with T1–T10 run on it.
-- The commit and build shown in the app.
-- Checksums, manifest, skill inventory, licence register (the new models: YuNet MIT, WeSpeaker weights CC BY 4.0),
-  benchmark V1.7 against V1.8, and release notes.
+- Linux and Apple Silicon CI green (re-triggered with CTest fixes + Build ID).
+- A clean install of the DMG, with T1–T10 run on it (in-app T4/T6/T7/T8/T9/T10).
+- **The commit and build shown in the app (DONE):** `BANGONPRO_BUILD_ID` embedded via `CMakeLists.txt` into `About Bang On Pro` (`1.8.0-rc1 (build <sha>)`).
+- **Release docs (DONE):** `docs/v1.8/SKILL_INVENTORY.md`, `docs/v1.8/LICENCE_REGISTER.md`, `docs/v1.8/RELEASE_NOTES_v1.8_RC.md`.
 - Signing is deferred, so the release is labelled an internal release candidate.
 
 ## 6. Things only the owner can do

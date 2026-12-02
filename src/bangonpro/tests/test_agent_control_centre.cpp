@@ -314,7 +314,8 @@ private Q_SLOTS:
         acc.setActiveJobDir(tmp.path());
         QVERIFY(acc.refreshFromDisk());
         QCOMPARE(finished.count(), 1);
-        QVERIFY(acc.summaryText().startsWith(QStringLiteral("# Production summary")));
+        QVERIFY(acc.summaryText().startsWith(QStringLiteral("Production summary")));
+        QVERIFY(!acc.summaryText().contains(QStringLiteral("# ")));
         QVERIFY(acc.refreshFromDisk());
         QCOMPARE(finished.count(), 1); // emitted once per terminal status
     }

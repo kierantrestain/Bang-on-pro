@@ -26,6 +26,7 @@ private Q_SLOTS:
     {
         const KAboutData about = createAboutData();
         QCOMPARE(about.displayName(), QStringLiteral("Bang On Pro"));
+        QVERIFY(about.version().contains(QStringLiteral("build ")));
         QVERIFY(about.shortDescription().contains(QStringLiteral("Kdenlive")));
         QCOMPARE(brandAccentHex(), QStringLiteral("#FF5A1F"));
         QVERIFY(brandStyleSheet().contains(QStringLiteral("#FF5A1F")));

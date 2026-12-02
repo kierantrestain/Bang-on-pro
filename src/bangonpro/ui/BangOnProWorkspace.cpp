@@ -405,7 +405,12 @@ bool workspaceModeFromId(const QString &id, WorkspaceMode *outMode)
 KAboutData createAboutData()
 {
     const QString displayName = QString::fromLatin1(kAppDisplayName);
-    const QString version = QString::fromLatin1(kAppVersion);
+#ifdef BANGONPRO_BUILD_ID
+    const QString buildId = QString::fromLatin1(BANGONPRO_BUILD_ID);
+#else
+    const QString buildId = QStringLiteral("dev");
+#endif
+    const QString version = QStringLiteral("%1 (build %2)").arg(QString::fromLatin1(kAppVersion), buildId);
     const QString shortDesc = QCoreApplication::translate("BangOnProWorkspace", "AI-Native Professional Video Editor built on Kdenlive & MLT");
     const QString copyright = QCoreApplication::translate(
         "BangOnProWorkspace", "Copyright © 2026 Bang On Pro Contributors. Built upon Kdenlive (Copyright © 2007–2024 Kdenlive authors).");

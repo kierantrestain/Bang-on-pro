@@ -15,7 +15,6 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QSignalSpy>
-#include <QTemporaryDir>
 #include <QThread>
 #include <QtTest/QtTest>
 
@@ -1333,24 +1332,34 @@ void TestTimelineCommandEngine::testLiveViewRpcAndPerStepUndo()
         }
     });
 
-    QTemporaryDir tmp;
-    QVERIFY(tmp.isValid());
-    const QString sockPath = tmp.filePath(QStringLiteral("live_t6.sock"));
-    QVERIFY(server.start(sockPath));
+    const QString sockPath =
+        QDir(QDir::tempPath()).filePath(QStringLiteral("bangonpro-live-%1.sock").arg(QCoreApplication::applicationPid()));
+    QString startErr;
+    QVERIFY2(server.start(sockPath, &startErr), qPrintable(startErr));
 
-    auto sendRpc = [&sockPath](const QJsonObject &obj) -> QJsonObject {
-        QLocalSocket sock;
-        sock.connectToServer(sockPath);
-        if (!sock.waitForConnected(2000)) {
-            return {};
-        }
-        sock.write(QJsonDocument(obj).toJson(QJsonDocument::Compact) + "\n");
+    QLocalSocket sock;
+    sock.connectToServer(sockPath);
+    QVERIFY(sock.waitForConnected(2000));
+
+    auto sendRpc = [&sock](const QJsonObject &obj) -> QJsonObject {
+        sock.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        sock.write("\n", 1);
         sock.flush();
-        if (!sock.waitForReadyRead(2000)) {
-            return {};
+
+        QByteArray received;
+        QElapsedTimer timer;
+        timer.start();
+        while (!received.contains('\n') && timer.elapsed() < 3000) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            if (sock.bytesAvailable() > 0) {
+                received.append(sock.readAll());
+            } else {
+                sock.waitForReadyRead(20);
+                received.append(sock.readAll());
+            }
         }
-        const QByteArray line = sock.readLine().trimmed();
-        sock.disconnectFromServer();
+        const int nl = received.indexOf('\n');
+        const QByteArray line = (nl >= 0) ? received.left(nl) : received;
         return QJsonDocument::fromJson(line).object();
     };
 
@@ -1396,6 +1405,10 @@ void TestTimelineCommandEngine::testLiveViewRpcAndPerStepUndo()
     QCOMPARE(undoResp.value(QStringLiteral("status")).toString(), QStringLiteral("ok"));
     QCOMPARE(backend->markers().size(), 1);
     QCOMPARE(backend->markers().first().label, QStringLiteral("Step 1"));
+
+    sock.disconnectFromServer();
+    server.stop();
+    QFile::remove(sockPath);
 }
 
 QTEST_MAIN(TestTimelineCommandEngine)

@@ -385,3 +385,20 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   editor when nothing is said as a list. Codex is now parked until the earliest reset of a full usage window: on the
   owner's Mac a check at 00:32 parked it until the next day though it worked again by 11:00 (usage is re-checked before
   every call, so the earlier time costs at most one extra check).
+
+- **Checkpoint 8 (2 December, MLT resize stall fix, Build ID, Phase 10 docs & CTest fixes)**.
+  1. *MLT resize stall fix (§5.5)*: `project_builder.render_kdenlive_project_with_melt()` strips consumer resize props
+     (`width=`, `height=`, `s=WxH`) before invoking `melt` and post-scales cleanly via `ffmpeg` (`-c:a copy`), avoiding
+     MLT 7's swscale stall on 4K60 `qtblend`/`kdenlivetitle` timelines. Verified on real 4K60 FX3 T2 draft (`1280×720 @ 60000/1001`,
+     AAC audio intact, 117.0 s, zero stall) + 4 unit tests in `tests/bangonpro/test_v18_render_stability.py`.
+  2. *Build ID in app (Phase 10)*: `CMakeLists.txt` embeds `BANGONPRO_BUILD_ID` (`git rev-parse --short HEAD`), shown in
+     **About Bang On Pro** (`1.8.0-rc1 (build <sha>)` in `BangOnProWorkspace.cpp` and `src/main.cpp`).
+  3. *Phase 10 release artefacts*: generated `docs/v1.8/SKILL_INVENTORY.md` (56 skills × 14 agents), wrote
+     `docs/v1.8/LICENCE_REGISTER.md` and `docs/v1.8/RELEASE_NOTES_v1.8_RC.md`, and added the T6 in-app harness
+     (`tests/bangonpro/acceptance/run_t6_live_view.py`) and 4K60 peak-memory benchmark (`tests/bangonpro/acceptance/bench_4k_memory.py`).
+  4. *CI CTest fixes from `1192deb5f`*: fixed macOS 104-byte Unix socket path + same-thread IPC event-loop spin in
+     `testLiveViewRpcAndPerStepUndo()`, and updated `pollsJobFileAndEmitsFinishedWithSummary()` to assert Defect #11's
+     stripped plain-language summary (`Production summary` without raw `# ` markdown).
+  5. *4K60 peak-memory baseline*: on the 46.6 s 4K60 FX3 T2 draft, `real_time=-2` peaked at 2989.6 MB (201.8 s), while
+     `real_time=-1 buffer=8` dropped peak RSS by **568.4 MB** to 2421.2 MB and rendered 13.5% faster (174.6 s); 3× (140 s)
+     scaling run running next after fixing `<track out>` in the benchmark helper.

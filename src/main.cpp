@@ -380,7 +380,13 @@ int main(int argc, char *argv[])
         break;
     }
 
-    KAboutData aboutData(QByteArray("kdenlive"), i18n("Bang On Pro"), QStringLiteral("1.7.0 (Kdenlive %1)").arg(QStringLiteral(KDENLIVE_VERSION)),
+#ifdef BANGONPRO_BUILD_ID
+    const QString bopBuildId = QString::fromLatin1(BANGONPRO_BUILD_ID);
+#else
+    const QString bopBuildId = QStringLiteral("dev");
+#endif
+    KAboutData aboutData(QByteArray("kdenlive"), i18n("Bang On Pro"),
+                         QStringLiteral("1.8.0-rc1 (build %1, Kdenlive %2)").arg(bopBuildId, QStringLiteral(KDENLIVE_VERSION)),
                          i18n("AI-Native Professional Video Editor built on Kdenlive & MLT."), KAboutLicense::GPL_V3,
                          i18n("Copyright © 2026 Bang On Pro Contributors; Built on Kdenlive (Copyright © 2007–2024 Kdenlive authors)"), otherText,
                          QStringLiteral("https://github.com/kierantrestain/Bang-on-pro"));

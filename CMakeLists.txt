@@ -210,6 +210,24 @@ if(NOT RELEASE_BUILD AND EXISTS ${CMAKE_SOURCE_DIR}/.git)
   endif()
 endif()
 
+# Bang On Pro V1.8: always embed short build/commit ID into the binary for About & diagnostics
+find_package(Git QUIET)
+set(BANGONPRO_BUILD_ID "dev")
+if(GIT_FOUND)
+  execute_process(
+    COMMAND ${GIT_EXECUTABLE} rev-parse --short HEAD
+    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+    OUTPUT_VARIABLE _BOP_GIT_SHORT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  if(_BOP_GIT_SHORT)
+    set(BANGONPRO_BUILD_ID "${_BOP_GIT_SHORT}")
+  endif()
+endif()
+add_compile_definitions(BANGONPRO_BUILD_ID="${BANGONPRO_BUILD_ID}")
+message(STATUS "Bang On Pro build ID: ${BANGONPRO_BUILD_ID}")
+
 if(CRASH_AUTO_TEST)
   if(BUILD_DESIGNERPLUGIN)
     message(SEND_ERROR "The options CRASH_AUTO_TEST and BUILD_DESIGNERPLUGIN do not work together, disable one of both.")
