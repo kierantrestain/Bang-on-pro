@@ -27,7 +27,7 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T1 cut all the silences | PASS (FX3, headless) + **T1.7 PASS** on known word boundaries (worst cue 0.41 frames vs ±2 limit; FX3 cue table kept as report) |
 | T2 full brief (Appendix A) | PASS 8/8 measured checks; T2.1, T2.2 and T2.10 are for a person to judge |
 | T3 free-form requests | PASS 10/10 |
-| T4 apply / rollback | **Accept & apply PASS on `1.8.0-rc1` (`43b9d208b`)** (26/26 steps, 4K60 profile switch, 0 markers past cut, 8/8 T1 checks, exact undo); forced mid-batch rollback passed `T4.F0–F3` (track+clip+marker rolled back cleanly) and caught `MarkerListModel::addMarker` `QUndoStack` pollution on `T4.F4` — fixed in `KdenliveTimelineBridge.cpp` (CI rebuilding) |
+| T4 apply / rollback | **PASS in-app on `1.8.0-rc1` (`901423cbb`)**: Accept & apply 26/26 steps + 4K60 profile switch + 0 markers past cut + 8/8 T1 checks + exact undo (`docs/evidence/v1.8/phase2/T4/v18-rc1/result.md`); forced mid-batch rollback **PASS 5/5** (`T4.F0–F4`: track+clip+marker rolled back cleanly, exact live state match, 1-step undo unpolluted after `MarkerListModel` transactional fix: `docs/evidence/v1.8/phase2/T4/forced-failure/result.md`) |
 | T5 QC seeded faults | PASS |
 | T6 live view | **PASS 5/5 in-app on `1.8.0-rc1` (`43b9d208b`)**: `seek=90/get=90`, `live_pause` halts within 1 step, `Follow agents` tracks playhead to `240`, 1-step undo (`undo_depth 4->3`), `live_stop` clean (`docs/evidence/v1.8/phase2/T6/result.md`) |
 | T7 manual edits respected | PASS headless; not verified in the app |

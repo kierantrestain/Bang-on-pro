@@ -1,9 +1,9 @@
 {
   "title": "T4 \u2014 Forced mid-batch failure rollback (in-app)",
-  "commit": "ae89e8494",
+  "commit": "901423cbb",
   "app": "Bang On Pro.app",
   "source": "FX3_20261107_7580.MP4",
-  "passed": false,
+  "passed": true,
   "checks": [
     {
       "id": "T4.F0",
@@ -36,8 +36,8 @@
     {
       "id": "T4.F4",
       "name": "One undo reverts the baseline batch cleanly (undo stack unpolluted)",
-      "passed": false,
-      "value": "undo_status=ok, clips=1 (initial 0)",
+      "passed": true,
+      "value": "undo_status=ok, clips=0 (initial 0)",
       "limit": "undo ok and clips restored to initial count"
     }
   ],

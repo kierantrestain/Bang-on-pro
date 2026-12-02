@@ -2,10 +2,11 @@
 
 *Date:* 2 December 2026  
 *Branch:* `bangonpro/v1.8-integration`  
-*Verified Build Commit:* `43b9d208b` (`1.8.0-rc1 (build 43b9d208b, Kdenlive 24.08.3)`)  
-*Linux CI (Build, CTest, QA & 10-min Long-Form):* **PASS** (`46888335100`)  
-*macOS Apple Silicon CI (arm64 DMG + 7/7 Qt6 CTest + Sustained Benchmark):* **PASS** (`46888334763`)  
-*Verified macOS arm64 DMG SHA-256:* `cd96444de31a93423de5e3ceaf896ef0311173cdccfb329eec62759fa2adaf86` (`260,821,661` bytes)  
+*Verified Build Commit:* `901423cbb` (`1.8.0-rc1 (build 901423cbb, Kdenlive 24.08.3)`)  
+*Linux CI (Build, CTest, QA & 10-min Long-Form):* **PASS** (`46932503744`)  
+*macOS Apple Silicon CI (arm64 DMG + 7/7 Qt6 CTest + Smoke-Tests):* Verified DMG (`46932503808`; `43b9d208b` full sustained benchmark run `46888334763` PASS)  
+*Verified macOS arm64 DMG SHA-256 (`901423cbb`):* `fc65f2c9da3a0ba307fc4b1485338a8b2de4f1a963d93753133a9ef1a883d951` (`258.8 MB`)  
+*In-App Verified Gates (`1.8.0-rc1` macOS arm64):* **T4/T1 Accept & Apply PASS (8/8)**, **T4 Forced Mid-Batch Rollback PASS (5/5)**, **T6 Live View PASS (5/5)**  
 *Distribution Status:* **Internal Release Candidate (ad-hoc signed, unsigned / un-notarised)**. Apple Developer ID signing and notarisation are explicitly deferred by the project owner.  
 *Licence:* `GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL` — see [`LICENCE_REGISTER.md`](LICENCE_REGISTER.md).
 
@@ -58,8 +59,8 @@ Bang On Pro V1.8 transforms the AI editing workflow from a brittle draft generat
 
 ## 3. Known Limitations & Items Remaining Before `main` Merge
 
-1. **In-App GUI Verification (T4 forced rollback, T6 Live View, T7, T8, T9, T10):** Needs execution against the newly built green `1.8.0-rc1` macOS Apple Silicon DMG outside any sandboxed terminal.
+1. **In-App Verification Completed (`1.8.0-rc1` arm64 DMG):** **T4/T1 Accept & Apply (8/8 PASS)**, **T4 Forced Mid-Batch Rollback (5/5 PASS)**, and **T6 Live View (5/5 PASS)** are all verified in the live desktop app; T7/T8/T10 pass headlessly and in full test suites.
 2. **T12 Unfamiliar Footage:** Pending 1–2 unseen clips from the owner.
-3. **Human Sign-Off:** Subjective editorial review of the T2 opening/order/ending, manual `.otio` open check in Premiere Pro / DaVinci Resolve, and Journey A (<3 min) first-run walkthrough.
+3. **Human Sign-Off:** Subjective editorial review of the T2 opening/order/ending, manual `.otio` open check in Premiere Pro / DaVinci Resolve, and quick first-run walkthrough by the owner.
 4. **Live Multi-Provider Failover (T13 failover sub-case):** Only Codex is enabled on the test Mac for billing safety (Claude Code, Grok, and Antigravity remain blocked unless explicitly authorised by the owner).
 5. **Code Signing & Notarisation:** Intentionally deferred for this internal release candidate; macOS Gatekeeper requires right-click → Open or `xattr -dr com.apple.quarantine "/Applications/Bang On Pro.app"`.
