@@ -95,7 +95,8 @@ def test_provider_registry_lists_only_callable_providers(tmp_path: Path, monkeyp
     assert provs["reasoning_codex"].consent_granted and not provs["reasoning_claude"].consent_granted
     assert not any("whisper_cpp" in k or k in ("openai_compatible", "anthropic", "deepgram", "local_ollama") for k in provs)
     # No catalogued model without an inference backend in this release (nothing to download for nothing).
-    assert {e.runtime_backend for e in ModelManager(model_dir=tmp_path / "m").list_catalog()} <= {"faster_whisper", "openai_whisper", "onnxruntime", "sam2"}
+    # V1.8: "opencv" runs the YuNet face detector for active speaker detection (department/active_speaker.py).
+    assert {e.runtime_backend for e in ModelManager(model_dir=tmp_path / "m").list_catalog()} <= {"faster_whisper", "openai_whisper", "onnxruntime", "opencv", "sam2"}
 
 
 def test_live_socket_matches_qt_runtime_location(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

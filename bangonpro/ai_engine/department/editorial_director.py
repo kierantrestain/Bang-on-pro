@@ -216,16 +216,28 @@ def cover_jump_splices(shots: list[dict[str, Any]], *, state: Any, wide_cam: str
         times.append((t, t + (sp["end"] - sp["start"])))
         t += sp["end"] - sp["start"]
     windows: list[list[Any]] = []
+    # V1.8: a two-shot standing in for a missing wide is not a wide: a jump inside it still shows
+    stand_in = bool((state.metadata.get("wide_stand_in") or {}).get("camera_id") == wide_cam)
     for i in range(len(shots) - 1):
         a, b = shots[i], shots[i + 1]
-        if a["camera_id"] != b["camera_id"] or abs(a["end"] - b["start"]) < 1e-3 or a["camera_id"] == wide_cam:
+        if a["camera_id"] != b["camera_id"] or abs(a["end"] - b["start"]) < 1e-3 or (a["camera_id"] == wide_cam and not stand_in):
             continue
         spk = a.get("speaker_id") or ""
-        cover = wide_cam if ok(wide_cam, a["end"] - min_shot, b["start"] + min_shot) else listener_camera(ctx, spk, speaker_to_cam, list(state.media_assets), a["camera_id"])
+        use_wide = wide_cam != a["camera_id"] and ok(wide_cam, a["end"] - min_shot, b["start"] + min_shot)
+        cover = wide_cam if use_wide else listener_camera(ctx, spk, speaker_to_cam, list(state.media_assets), a["camera_id"])
         if not cover:
             continue
         te = times[i][1]
-        lo, hi = te - min_shot / 2.0, te + min_shot / 2.0
+        # a wide hides the jump inside it, so it straddles the splice; any other angle hides it only by
+        # changing angle exactly there (V1.8: a listener cover straddling the splice moved the jump into it)
+        # ... and never over the first moments of a new speaker: when someone else starts at the splice, the
+        # cover shows the listener before it and the cut back lands as they start
+        # who talks either side of the splice, from the transcript (a shot's label is its first speaker)
+        segs = ctx.get("segments") or []
+        before = next((x.speaker_id for x in reversed(segs) if x.start_sec < a["end"] - 0.05), None)
+        after = next((x.speaker_id for x in segs if x.end_sec > b["start"] + 0.05), None)
+        new_speaker = before is not None and after is not None and before != after
+        lo, hi = (te - min_shot / 2.0, te + min_shot / 2.0) if use_wide else ((te - min_shot, te) if new_speaker else (te, te + min_shot))
         if windows and lo <= windows[-1][1] + min_shot and windows[-1][2] == cover:
             windows[-1][1] = max(windows[-1][1], hi)
         else:
@@ -270,6 +282,53 @@ def cover_jump_splices(shots: list[dict[str, Any]], *, state: Any, wide_cam: str
     return final
 
 
+def speaker_turns(segs: list[Any], min_len: float) -> list[tuple[float, float, str]]:
+    """(start, end, speaker) of each turn of at least ``min_len``.
+
+    Consecutive segments of one speaker less than 1 s apart are one stretch; stretches shorter than ``min_len``
+    are interjections (a laugh, a "yeah"), not turns, and the speaker who carries on after one is still in the
+    same turn (a reaction shot over the laugh may run on as they resume)."""
+    runs: list[list[Any]] = []
+    for s in sorted((x for x in segs if not getattr(x, "deleted", False)), key=lambda x: x.start_sec):
+        if runs and runs[-1][2] == s.speaker_id and s.start_sec - runs[-1][1] < 1.0:
+            runs[-1][1] = max(runs[-1][1], s.end_sec)
+        else:
+            runs.append([float(s.start_sec), float(s.end_sec), s.speaker_id])
+    turns: list[list[Any]] = []
+    for a, b, spk in runs:
+        if b - a < min_len:
+            continue
+        if turns and turns[-1][2] == spk:
+            turns[-1][1] = b
+        else:
+            turns.append([a, b, spk])
+    return [(a, b, spk) for a, b, spk in turns]
+
+
+def keep_turn_openings(shots: list[dict[str, Any]], *, segs: list[Any], speaker_to_cam: dict[str, str], wide_cam: str | None, min_shot: float, ok: Any = None) -> list[dict[str, Any]]:
+    """V1.8 (T8): whoever starts a turn is seen starting it. A cutaway (any angle but the speaker's own or a real
+    wide) over the first moments of a turn ends where the turn starts, or gives way to the speaker's angle."""
+    out = [dict(sp) for sp in shots]
+    for c, _end, spk in speaker_turns(segs, min_shot):
+        cam = speaker_to_cam.get(spk)
+        if not cam or (ok is not None and not ok(cam, c, c + min_shot)):
+            continue
+        i = next((k for k, sp in enumerate(out) if sp["start"] - 1e-6 <= c < sp["end"] - 1e-6), None)
+        if i is None or out[i]["camera_id"] in (cam, wide_cam):
+            continue
+        sp = out[i]
+        if c - sp["start"] >= min_shot:
+            piece = {**sp, "start": round(c, 4), "camera_id": cam, "speaker_id": spk, "reason": "turn_opening_on_speaker"}
+            sp["end"] = round(c, 4)
+            nxt = out[i + 1] if i + 1 < len(out) else None
+            if piece["end"] - c < min_shot and nxt is not None and abs(nxt["start"] - piece["end"]) < 1e-3 and nxt["end"] - (c + min_shot) >= min_shot:
+                piece["end"] = nxt["start"] = round(c + min_shot, 4)
+            out.insert(i + 1, piece)
+        else:
+            sp.update({"camera_id": cam, "reason": "turn_opening_on_speaker"})
+    return out
+
+
 def refine_shot_plan(shots: list[dict[str, Any]], *, state: Any, wide_cam: str, speaker_to_cam: dict[str, str], ctx: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Availability substitution, topic-change wides and removal of no-op cuts (post-pass)."""
     from bangonpro.show_profiles.loader import get_effective_profile_settings
@@ -306,9 +365,17 @@ def refine_shot_plan(shots: list[dict[str, Any]], *, state: Any, wide_cam: str, 
                         out.append({**sp, "start": round(a, 4), "end": round(b, 4), "needs_review": True, "reason": sp["reason"] + "_no_available_alternative"})
                 cur = max(cur, b)
         shots = _absorb_short(out, min_shot)
+    real_wide = (state.metadata.get("wide_stand_in") or {}).get("camera_id") != wide_cam
+
+    def openings(plan: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return _remerge(keep_turn_openings(plan, segs=list(ctx.get("segments", [])), speaker_to_cam=speaker_to_cam,
+                                           wide_cam=wide_cam if real_wide else None, min_shot=min_shot, ok=ok))
+
+    # turn openings first, so jump-cut covers are placed on the final angles (a cover then never lands on one)
+    shots = openings(shots)
     if bool(prefs.get("avoid_jump_cuts", True)):
         shots = cover_jump_splices(shots, state=state, wide_cam=wide_cam, speaker_to_cam=speaker_to_cam, ctx=ctx, min_shot=min_shot, ok=ok)
-    if bool(prefs.get("wide_on_topic_change", True)) and wide_cam in video:
+    if bool(prefs.get("wide_on_topic_change", True)) and wide_cam in video and real_wide:
         wide_dur = max(min_shot, 2.5)
         refined: list[dict[str, Any]] = []
         topics = list(ctx.get("topic_starts", []))
@@ -327,7 +394,7 @@ def refine_shot_plan(shots: list[dict[str, Any]], *, state: Any, wide_cam: str, 
             refined.append({**sp, "start": round(t, 4), "end": round(t + wide_dur, 4), "camera_id": wide_cam, "reason": "topic_change_wide", "confidence": round(min(0.9, sp["confidence"]), 4)})
             refined.append({**sp, "start": round(t + wide_dur, 4)})
         shots = refined
-    return _remerge(shots)
+    return openings(shots)
 
 
 # ---------------------------------------------------------------------------

@@ -87,6 +87,12 @@ QString formatFamilyLabel(const QString &family)
     if (family == QStringLiteral("segmentation_sam")) {
         return QStringLiteral("Roto (SAM)");
     }
+    if (family == QStringLiteral("face_detection")) {
+        return QStringLiteral("Faces (who is talking)");
+    }
+    if (family == QStringLiteral("speaker_embedding")) {
+        return QStringLiteral("Voices (who is talking)");
+    }
     return family;
 }
 

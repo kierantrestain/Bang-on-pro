@@ -152,8 +152,23 @@ def interpret_revision(text: str, profile: dict[str, Any], *, duration_sec: floa
     more_react = re.search(r"\bmore (reaction|reactions|cutaways|listener)\b", low)
     fewer_react = re.search(r"\b(fewer|less) (reaction|reactions|cutaways)\b", low)
     if more_react or fewer_react:
-        cur = float(profile.get("reaction_shot_frequency", 0.2) or 0.2)
+        # V1.8 (T8): the effective values (format defaults included), not the raw profile key with a guess.
+        # The frequency only decides which angle a cutaway goes to; how often the edit cuts away is the
+        # cutaway interval and the longest shot, so "more reaction shots" shortens both (fewer lengthens).
+        from bangonpro.show_profiles.loader import get_effective_profile_settings
+
+        eff = get_effective_profile_settings(profile)
+        cur = float(eff.get("reaction_shot_frequency", 0.2) or 0.2)
+        min_shot = float(eff.get("min_shot_duration_sec", 2.0) or 2.0)
+        max_shot = float(eff.get("max_shot_duration_sec", 12.0) or 12.0)
+        interval = float((profile.get("editing_rules") or {}).get("reaction_cut_interval_sec", max_shot * 0.6))
         overlay["reaction_shot_frequency"] = round(min(1.0, cur + 0.15) if more_react else max(0.0, cur - 0.15), 3)
+        if more_react:
+            overlay["max_shot_duration_sec"] = round(max(2.0 * min_shot + 0.5, max_shot * 0.65), 3)
+            er(reaction_cut_interval_sec=round(max(1.5 * min_shot, interval * 0.6), 3))
+        else:
+            overlay["max_shot_duration_sec"] = round(max_shot * 1.33, 3)
+            er(reaction_cut_interval_sec=round(interval * 1.35, 3))
         agents.add("multicam_director")
         actions.append(("More" if more_react else "Fewer") + " reaction shots")
     if re.search(r"\b(fewer|less|too many) (cuts|camera (cuts|switches|changes))\b|\bstay (on|longer)\b|\bless cutting\b", low):

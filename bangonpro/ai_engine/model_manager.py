@@ -79,8 +79,8 @@ class ModelCatalogEntry:
 
     model_id: str
     display_name: str
-    family: str  # "asr_whisper" | "segmentation_sam"
-    runtime_backend: str  # "faster_whisper" | "openai_whisper" | "onnxruntime" | "sam2"
+    family: str  # "asr_whisper" | "segmentation_sam" | "face_detection" | "speaker_embedding"
+    runtime_backend: str  # "faster_whisper" | "openai_whisper" | "onnxruntime" | "opencv" | "sam2"
     upstream_model_ref: str
     license_spdx: str
     min_ram_gb: int
@@ -303,6 +303,45 @@ MODEL_CATALOG: tuple[ModelCatalogEntry, ...] = (
         recommended_for_apple_silicon=True,
         notes="Higher-fidelity SAM 2.1 Hiera Small segmentation checkpoint for 16 GB+ machines.",
     ),
+    # V1.8 (T8): who is talking when the cameras share one sound recording (department/active_speaker.py)
+    ModelCatalogEntry(
+        model_id="yunet-face-2023mar",
+        display_name="YuNet face detector (ONNX, OpenCV)",
+        family="face_detection",
+        runtime_backend="opencv",
+        upstream_model_ref="opencv/opencv_zoo:models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        license_spdx="MIT",
+        min_ram_gb=4,
+        ram_tier="low_8gb",
+        disk_size_mb=1,
+        mps_compatible=False,
+        coreml_compatible=False,
+        cpu_compatible=True,
+        download_url="https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx",
+        artifact_filename="face_detection_yunet_2023mar.onnx",
+        sha256="8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        recommended_for_apple_silicon=True,
+        notes="Faces and mouth landmarks for active speaker detection on multicamera shoots that share one sound recording.",
+    ),
+    ModelCatalogEntry(
+        model_id="wespeaker-en-voxceleb-resnet34",
+        display_name="WeSpeaker ResNet34 speaker embeddings (ONNX)",
+        family="speaker_embedding",
+        runtime_backend="onnxruntime",
+        upstream_model_ref="wenet-e2e/wespeaker:voxceleb_resnet34 (sherpa-onnx export)",
+        license_spdx="CC-BY-4.0",
+        min_ram_gb=4,
+        ram_tier="low_8gb",
+        disk_size_mb=26,
+        mps_compatible=False,
+        coreml_compatible=False,
+        cpu_compatible=True,
+        download_url="https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
+        artifact_filename="wespeaker_en_voxceleb_resnet34.onnx",
+        sha256="5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
+        recommended_for_apple_silicon=True,
+        notes="Tells voices apart when every camera carries the same sound. Code Apache-2.0; the VoxCeleb-trained weights follow the dataset's CC BY 4.0 licence.",
+    ),
 )
 
 _CATALOG_BY_ID: dict[str, ModelCatalogEntry] = {entry.model_id: entry for entry in MODEL_CATALOG}
@@ -373,6 +412,7 @@ def detect_hardware_capabilities() -> HardwareCapabilities:
         "openai_whisper": importlib.util.find_spec("whisper") is not None,
         "whisperx": importlib.util.find_spec("whisperx") is not None,
         "onnxruntime": importlib.util.find_spec("onnxruntime") is not None,
+        "opencv": importlib.util.find_spec("cv2") is not None,
         "sam2": importlib.util.find_spec("sam2") is not None,
         "torch": importlib.util.find_spec("torch") is not None,
     }

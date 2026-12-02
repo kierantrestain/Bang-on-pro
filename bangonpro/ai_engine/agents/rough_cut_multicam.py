@@ -12,9 +12,8 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 
 from __future__ import annotations
 
-import math
-
 import logging
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -92,6 +91,9 @@ def detect_visual_scene_cuts(
 FRAME_SNAP = 0.01
 
 
+TURN_OPEN_SEC = 1.5  # a new speaker is seen for this long before any cutaway
+
+
 def outward_in_frame(sec: float, fps: float) -> int:
     """The frame an in-point falls in (rounded down, never losing a frame of the span)."""
     return math.floor(sec * fps + FRAME_SNAP)
@@ -157,7 +159,16 @@ def _resolve_camera_roles(state: ProjectAnalysisState) -> tuple[str, str, dict[s
     )
     # V1.3: the wide used for crosstalk, exchanges and topic changes is a real wide when one exists;
     # the profile's opening role (e.g. the news desk) still opens and closes the programme.
-    wide_cam = next((cid for cid in video_assets if _effective_role(cid) == "wide"), opening_cam)
+    wide_cam = next((cid for cid in video_assets if _effective_role(cid) == "wide"), None)
+    state.metadata.pop("wide_stand_in", None)
+    if wide_cam is None:
+        # V1.8: without a wide, the angle that frames the most people (from the face detection) stands in
+        seats: dict[str, int] = {}
+        for seat in (state.metadata.get("active_speaker") or {}).get("seats", []):
+            seats[seat["camera_id"]] = seats.get(seat["camera_id"], 0) + 1
+        most = max(seats.values(), default=0)
+        wide_cam = opening_cam if seats.get(opening_cam, 0) == most or not most else max(seats, key=lambda c: seats[c])
+        state.metadata["wide_stand_in"] = {"camera_id": wide_cam, "people_in_frame": seats.get(wide_cam, 0)} if seats else None
     state.metadata["opening_camera_id"] = opening_cam
     reaction_cam = next(
         (cid for cid in video_assets if _effective_role(cid) in ("reaction", "broll")),
@@ -165,9 +176,13 @@ def _resolve_camera_roles(state: ProjectAnalysisState) -> tuple[str, str, dict[s
     )
 
     speaker_to_cam: dict[str, str] = {}
+    # 0. V1.8: speakers found from voices and faces (cameras sharing one recording) come first
+    for spk, cid in (state.metadata.get("detected_speaker_camera_map") or {}).items():
+        if cid in video_assets:
+            speaker_to_cam[spk] = cid
     # 1. Explicit speaker_camera_map from profile (only if that camera is actually available!)
     for spk, cid in profile_spk_map.items():
-        if cid in video_assets:
+        if cid in video_assets and spk not in speaker_to_cam:
             speaker_to_cam[spk] = cid
 
     # 2. Fill remaining speakers from registered video assets in role priority order
@@ -321,6 +336,9 @@ def _plan_shots_for_kept_interval(
         for cid, a in state.media_assets.items()
         if a.has_video and a.camera_role != "audio_recorder"
     ] or list(state.media_assets.keys())
+    # where someone starts a turn (at least the minimum shot long): cutaways keep clear of these. A laugh or a
+    # "yeah" from someone else is not a turn: the reaction shot is meant to show it
+    turn_starts = [t0 for t0, _t1, _spk in ed.speaker_turns(state.transcript_segments, min_shot)]
 
     # 1. Gather raw speaker-aligned spans inside [iv.start_sec, iv.end_sec]
     overlapping = [
@@ -343,13 +361,21 @@ def _plan_shots_for_kept_interval(
         )
     else:
         cursor = iv.start_sec
-        rapid = ed.rapid_exchange_indices(overlapping, min_shot) if (wide_on_exchange and wide_cam in available_video_cams) else set()
+        # V1.8 (T8): only a real wide holds a quick exchange or crosstalk. A two-shot standing in for a missing
+        # wide shows two people, often not the two talking: then the edit follows whoever has the floor (the
+        # minimum shot already holds short interjections)
+        real_wide = (state.metadata.get("wide_stand_in") or {}).get("camera_id") != wide_cam
+        rapid = ed.rapid_exchange_indices(overlapping, min_shot) if (wide_on_exchange and wide_cam in available_video_cams and real_wide) else set()
         for k_seg, seg in enumerate(overlapping):
             seg_s = max(iv.start_sec, seg.start_sec)
             seg_e = min(iv.end_sec, seg.end_sec)
             prev_seg = overlapping[k_seg - 1] if k_seg > 0 else None
             next_seg = overlapping[k_seg + 1] if k_seg + 1 < len(overlapping) else None
-            if getattr(seg, "is_overlap", False) and overlap_to_wide and wide_cam in available_video_cams:
+            both = {speaker_to_cam.get(x) for x in ([seg.speaker_id, *getattr(seg, "overlap_speakers", [])])}
+            if getattr(seg, "is_overlap", False) and len(both) == 1 and None not in both and both <= set(available_video_cams):
+                cam_id = next(iter(both))  # V1.8: people talking over each other in one shot: that shot
+                shot_reason = "crosstalk_in_one_shot"
+            elif getattr(seg, "is_overlap", False) and overlap_to_wide and wide_cam in available_video_cams and real_wide:
                 cam_id = wide_cam
                 shot_reason = "overlapping_speech_wide_shot"
             elif k_seg in rapid:
@@ -515,6 +541,27 @@ def _plan_shots_for_kept_interval(
                 cutaway_dur = max(min_shot, min(float(reaction_m["end_sec"]) - target_cut + 0.4, max_shot * 0.5))
             if (sp_end - target_cut) < min_shot:
                 break
+            cutaway_end = min(sp_end, round(target_cut + cutaway_dur, 4))
+            if 0.0 < (sp_end - cutaway_end) < min_shot:
+                cutaway_end = sp_end
+            # V1.8 (T8): a cutaway never hides the first moments of someone starting to talk. Sentence
+            # boundaries are often where a new person takes the floor: the cutaway ends there instead, or
+            # starts once the new speaker has been seen.
+            change = next((c for c in turn_starts if target_cut - 0.05 <= c < cutaway_end + 0.05), None)
+            if change is not None:
+                if change - target_cut >= min_shot and sp_end - change >= min_shot:
+                    cutaway_end = round(change, 4)
+                elif change - cur_s >= 2 * min_shot and sp_end - change >= min_shot:
+                    # earlier, so that it ends as the new speaker starts
+                    target_cut = round(change - max(min_shot, min(cutaway_dur, change - cur_s - min_shot)), 4)
+                    cutaway_end = round(change, 4)
+                elif change + TURN_OPEN_SEC - cur_s <= max_shot and sp_end - (change + TURN_OPEN_SEC) >= 2 * min_shot:
+                    target_cut = round(change + TURN_OPEN_SEC, 4)
+                    cutaway_end = min(sp_end, round(target_cut + cutaway_dur, 4))
+                    if 0.0 < (sp_end - cutaway_end) < min_shot:
+                        cutaway_end = sp_end
+                else:
+                    break  # no room either side: a shot a little over the longest beats hiding the new speaker
 
             first_dur = round(target_cut - cur_s, 4)
             paced.append(
@@ -532,9 +579,6 @@ def _plan_shots_for_kept_interval(
             else:
                 time_since_wide += first_dur
 
-            cutaway_end = min(sp_end, round(target_cut + cutaway_dur, 4))
-            if 0.0 < (sp_end - cutaway_end) < min_shot:
-                cutaway_end = sp_end
 
             alt_cam, cutaway_reason = _choose_cutaway_camera(
                 base_cam=base_cam,
@@ -810,9 +854,13 @@ def run_rough_cut_multicam_agent(
     # V1.8: an edit point must change something. Consecutive planned shots on the same camera and the
     # same dialogue source, with no master time removed between them, are one clip: splitting them only
     # leaves a cut that removes nothing (a visible jump in the timeline and a meaningless edit point).
+    shared_audio = state.metadata.get("shared_dialogue_audio")
+
     def _audio_cam_for(sp: dict[str, Any]) -> str:
         if master_recorder_id is not None:
             return master_recorder_id
+        if shared_audio in state.media_assets and state.media_assets[shared_audio].audio_codec is not None:
+            return str(shared_audio)  # V1.8: every camera carries the same recording: the dialogue stays on one
         cid = speaker_to_cam.get(sp["speaker_id"], audio_fallback_cam)
         if cid not in state.media_assets or state.media_assets[cid].audio_codec is None:
             return audio_fallback_cam
@@ -864,16 +912,9 @@ def run_rough_cut_multicam_agent(
         cam_id = sp["camera_id"]
         v_asset = state.media_assets[cam_id]
 
-        # Pick master independent recorder if present, else active speaker's mic for A1
-        if master_recorder_id is not None:
-            audio_cam_id = master_recorder_id
-        else:
-            audio_cam_id = speaker_to_cam.get(sp["speaker_id"], audio_fallback_cam)
-            if (
-                audio_cam_id not in state.media_assets
-                or state.media_assets[audio_cam_id].audio_codec is None
-            ):
-                audio_cam_id = audio_fallback_cam
+        # Master independent recorder if present, the shared recording when every camera carries the same
+        # sound (V1.8), else the active speaker's mic for A1 (one rule: the merge above used the same)
+        audio_cam_id = _audio_cam_for(sp)
         a_asset = state.media_assets[audio_cam_id]
 
         # V1.2.2: drift/segment-aware mapping (identical to m_in + offset when no drift is measured)

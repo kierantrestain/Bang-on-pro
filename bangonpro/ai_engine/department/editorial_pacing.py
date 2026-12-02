@@ -222,6 +222,7 @@ ENERGY_WINDOW_SEC = 0.01
 SOUND_ABOVE_FLOOR_DB = 6.0  # sound = sustained energy at least this far above the room-tone floor
 SOUND_SUSTAIN_WINDOWS = 3  # 30 ms: a click is not speech
 WORD_SEARCH_SEC = 0.20  # ASR word edges are typically within ±200 ms of the acoustic edges
+INNER_SILENCE_SEC = 0.6  # no spoken word holds this much continuous silence
 
 
 def _dialogue_envelope(state: ProjectAnalysisState, cam: str | None = None) -> tuple[Any, float, str] | None:
@@ -403,6 +404,54 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
         s2 = i0 * ENERGY_WINDOW_SEC - offset
         e2 = (i1 + 1) * ENERGY_WINDOW_SEC - offset
         out.append((max(prev_end, min(s2, e)), min(nxt, max(e2, s2 + ENERGY_WINDOW_SEC))))
+    # V1.8 (T8): a word never holds a long silence. ASR stretches a word over a hesitation ("too soft ... on
+    # ... the younger generation": "the" spanned 1.5 s, 1.15 s of it silent), which kept the pause out of
+    # reach of the pacing cuts and left dead air in the edit. The word keeps the stretch of sound (islands
+    # closer than INNER_SILENCE_SEC together) that overlaps its ASR span most; a word with no sound inside
+    # is left as it was.
+    gap_w = round(INNER_SILENCE_SEC / ENERGY_WINDOW_SEC)
+    for k, (a0, b0) in enumerate(out):
+        if k in soundless or timed[k][2] or b0 - a0 < INNER_SILENCE_SEC:
+            continue
+        i0 = max(0, round(to_cam(a0) / ENERGY_WINDOW_SEC))
+        i1 = min(len(sustained), round(to_cam(b0) / ENERGY_WINDOW_SEC))
+        on = np.flatnonzero(sustained[i0:i1])
+        if on.size == 0:
+            continue
+        groups: list[list[int]] = [[int(on[0]), int(on[0])]]
+        for j in on[1:]:
+            if int(j) - groups[-1][1] > gap_w:
+                groups.append([int(j), int(j)])
+            else:
+                groups[-1][1] = int(j)
+        if len(groups) == 1 and groups[0][0] < gap_w and (i1 - i0 - 1 - groups[0][1]) < gap_w:
+            continue
+        cs, ce = to_cam(raw[k][0]), to_cam(raw[k][1])
+
+        def _in_asr(g: list[int], i0: int = i0, cs: float = cs, ce: float = ce) -> float:
+            return max(0.0, min((i0 + g[1] + 1) * ENERGY_WINDOW_SEC, ce) - max((i0 + g[0]) * ENERGY_WINDOW_SEC, cs))
+
+        g = max(groups, key=lambda g: (_in_asr(g), g[1] - g[0]))
+        # sound left over must belong to a neighbour it touches; otherwise the word stays as it was (no
+        # sound may end up outside every word, where a pause cut could clip it)
+        give_prev, give_next, orphan = None, None, False
+        for o in groups:
+            if o is g:
+                continue
+            o_s, o_e = (i0 + o[0]) * ENERGY_WINDOW_SEC - offset, (i0 + o[1] + 1) * ENERGY_WINDOW_SEC - offset
+            if k > 0 and o_s - out[k - 1][1] <= 0.02 and o[0] < g[0]:
+                give_prev = o_e
+            elif k + 1 < len(out) and out[k + 1][0] - o_e <= 0.02 and o[0] > g[0]:
+                give_next = o_s
+            elif o_e - o_s >= 0.1:
+                orphan = True
+        if orphan:
+            continue
+        if give_prev is not None:
+            out[k - 1] = (out[k - 1][0], give_prev)
+        if give_next is not None:
+            out[k + 1] = (give_next, out[k + 1][1])
+        out[k] = (max(a0, (i0 + g[0]) * ENERGY_WINDOW_SEC - offset), min(b0, (i0 + g[1] + 1) * ENERGY_WINDOW_SEC - offset))
     # Punctuation tokens: onto the previous word's end ("you -" cut off) or the next word's start
     # ("- Let us"): the neighbour from the same speaker, else whichever is nearer in the ASR timing.
     punct = [k for k in range(len(raw)) if timed[k][2] or k in soundless]

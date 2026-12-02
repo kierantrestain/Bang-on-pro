@@ -48,7 +48,7 @@ from bangonpro.ai_engine.department.registry import (
     MODE_FULL_PRODUCTION_DRAFT,
     MODE_MANUAL,
 )
-from bangonpro.ai_engine.orchestrator import CancellationToken
+from bangonpro.ai_engine.orchestrator import CancellationToken, PipelineCancelledError
 from bangonpro.ai_engine.project_builder import run_project_emit_export_stage
 from bangonpro.ai_engine.state import (
     AsrBackendReport,
@@ -659,10 +659,48 @@ def score_highlights(st: ProjectAnalysisState, *, max_items: int = 8, min_len: f
 
     Delegates to ``editorial_analysis.score_highlights``.
     """
-    from bangonpro.ai_engine.department.editorial_analysis import score_highlights as _context_highlights
+    from bangonpro.ai_engine.department.editorial_analysis import (
+        score_highlights as _context_highlights,
+    )
 
     return _context_highlights(st, max_items=max_items, min_len=min_len, max_len=max_len)
 
+
+
+def _active_speakers(ctx: AgentContext, key: dict[str, Any], hits: list[str]) -> str | None:
+    """Find the speakers from voices and faces when the cameras share one sound recording (V1.8, T8).
+
+    Returns a line for the review list when the result needs a person's eye (weak matches, models missing)."""
+    from bangonpro.ai_engine.department import active_speaker as asd
+
+    st = ctx.state
+    need, why = asd.needed(st)
+    st.metadata["active_speaker_needed"] = why
+    if not need:
+        return None
+    paths = asd.model_paths(ctx.options.model_dir)
+    akey = {**key, "asd_models": {m: (p.stat().st_size if p else None) for m, p in paths.items()}}
+    rep = ctx.cache.get("active_speaker", asd.ASD_VERSION, akey)
+    if rep:
+        hits.append("active_speaker")
+    else:
+        ctx.progress(0.75, "Working out who is talking from the voices and the faces")
+        try:
+            rep = asd.detect(st, model_dir=ctx.options.model_dir, token=ctx.token, progress=lambda f, m: ctx.progress(0.75 + 0.1 * f, m))
+        except PipelineCancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the transcript stays as it was; the reason is reported
+            rep = {"version": asd.ASD_VERSION, "applied": False, "reason": f"failed: {exc}"}
+        if rep.get("applied") or str(rep.get("reason", "")).startswith(("one voice", "no faces")):
+            ctx.cache.put("active_speaker", asd.ASD_VERSION, akey, rep)
+    pub = asd.apply(st, rep)
+    st.artifacts["active_speakers_json"] = str(write_json_atomic(Path(st.output_dir) / "active_speakers.json", {**pub, "why": why}))
+    if not pub.get("applied"):
+        return f"The cameras share one sound recording, so speakers could not be told apart ({pub.get('reason')}): camera switching follows the reference camera"
+    weak = [n for n, sp in pub["speakers"].items() if sp.get("camera_id") is None or (sp.get("margin") or 0.0) < 0.05]
+    if weak:
+        return f"Check who is talking for {', '.join(weak)}: the match between voice and face is weak"
+    return None
 
 
 def run_editorial_intelligence(ctx: AgentContext) -> AgentOutcome:
@@ -692,6 +730,20 @@ def run_editorial_intelligence(ctx: AgentContext) -> AgentOutcome:
             }
         )
         ctx.cache.put("editorial", _EI_CACHE_VERSION, key, payload)
+    # V1.8 (T8): cameras sharing one sound recording: speakers from voices and faces (cached separately)
+    asd_note = _active_speakers(ctx, key, hits)
+    # The transcript document is rebuilt from the segments as they now stand (speakers relabelled, or
+    # restored from the cache, which wrote no file for this job before V1.8)
+    from bangonpro.ai_engine.transcript import (
+        build_transcript_document,
+        save_transcript,
+    )
+
+    if st.transcript_segments:
+        st.transcript_document = build_transcript_document(st, use_edited_timeline=False)
+        Path(st.output_dir).mkdir(parents=True, exist_ok=True)
+        st.artifacts["transcript_json"] = str(save_transcript(st.transcript_document, Path(st.output_dir) / "transcript.json"))
+        st.metadata["overlap_segment_count"] = sum(1 for s in st.transcript_segments if s.is_overlap)
     # V1.2.2: cheap editorial analysis recomputed on top of the (cached) transcript every run
     from bangonpro.ai_engine.department import editorial_analysis as ea
 
@@ -723,6 +775,8 @@ def run_editorial_intelligence(ctx: AgentContext) -> AgentOutcome:
     low = sum(1 for s in st.transcript_segments if s.is_low_confidence)
     if low:
         review.append(f"{low} low-confidence transcript segment{'s' if low != 1 else ''} to check")
+    if asd_note:
+        review.append(asd_note)
     return AgentOutcome(
         batches=batches,
         confidence=round(float(np.mean([s.confidence for s in st.transcript_segments])), 4) if st.transcript_segments else 0.5,
@@ -775,7 +829,15 @@ def run_multicam_director(ctx: AgentContext) -> AgentOutcome:
         cam, _ = cnt.most_common(1)[0]
         spk_map[spk] = cam
         repaired.append(f"{spk}->{cam}")
-    if not any(r == "wide" for r in roles.values()) and video:
+    # V1.8 (T8): a camera nobody gave a role gets one from the faces it frames (speaker detection): the
+    # angle with the most people (three or more, more than any other) is the wide, one face is a close-up,
+    # otherwise a two-shot. Roles the profile names for cameras that do not exist do not count.
+    from bangonpro.ai_engine.department.active_speaker import camera_roles_from_faces
+
+    seats: Counter[str] = Counter(seat["camera_id"] for seat in (st.metadata.get("active_speaker") or {}).get("seats", []))
+    if seats:
+        roles.update(camera_roles_from_faces(dict(seats), [c for c in video if c not in roles]))
+    elif not any(roles.get(c) == "wide" for c in video) and video:
         widest = max(video, key=lambda c: (video[c].width * video[c].height, -video[c].priority))
         roles.setdefault(widest, "wide")
     st.profile["speaker_camera_map"] = spk_map
@@ -784,6 +846,7 @@ def run_multicam_director(ctx: AgentContext) -> AgentOutcome:
     plan = {
         "speaker_camera_map": spk_map,
         "camera_roles": st.profile["camera_roles"],
+        "roles_of_these_cameras": {cid: st.profile["camera_roles"].get(cid, video[cid].camera_role) for cid in video},
         "reaction_shot_frequency": eff.get("reaction_shot_frequency"),
         "wide_shot_interval_sec": eff.get("wide_shot_interval_sec"),
         "min_shot_duration_sec": eff.get("min_shot_duration_sec"),

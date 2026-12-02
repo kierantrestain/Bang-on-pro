@@ -31,6 +31,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 MAX_ATTEMPTS_PER_AGENT = 2
+# The cutting rhythm of a multicamera edit: a revision that sets any of these owns all of them
+CUTTING_RHYTHM_KEYS = frozenset({"min_shot_duration_sec", "min_shot_sec", "max_shot_duration_sec", "max_shot_sec", "reaction_shot_frequency",
+                                 "reaction_cut_interval_sec", "wide_shot_interval_sec"})
 MAX_ATTEMPTS_PER_JOB = 6
 MIN_IMPROVEMENT = 0.02
 LOW_CONFIDENCE_REVIEW = 0.6

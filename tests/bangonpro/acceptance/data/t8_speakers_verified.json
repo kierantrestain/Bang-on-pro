@@ -1,0 +1,11 @@
+{
+  "source": "T8 test clip: a podcast recorded on two cameras (cam 1 and cam 2, 112.52 s, 25 fps, both carrying the same sound mix); each camera frames two people",
+  "method": "For one turn of each detected voice, frames of both cameras over the turn were laid out in a grid and checked by eye: who moves their mouth and gestures while the others listen. No images are kept in the repository.",
+  "checked_on": "2026-12-02",
+  "turns": [
+    {"start_sec": 28.0, "end_sec": 34.0, "camera_id": "cam_1", "face_x": 0.55, "who": "the person on the right of camera 1 (gesturing; the left-hand person looks down)"},
+    {"start_sec": 14.9, "end_sec": 17.3, "camera_id": "cam_2", "face_x": 0.78, "who": "the person on the right of camera 2 (the left-hand person is still)"},
+    {"start_sec": 84.0, "end_sec": 90.0, "camera_id": "cam_2", "face_x": 0.41, "who": "the person on the left of camera 2, at the laptop (leans in to the microphone, mouth open)"},
+    {"start_sec": 57.8, "end_sec": 60.8, "camera_id": "cam_1", "face_x": 0.24, "who": "the person on the left of camera 1 (talking with a hand raised; the right-hand person laughs)"}
+  ]
+}

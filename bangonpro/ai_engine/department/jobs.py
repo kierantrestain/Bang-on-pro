@@ -230,6 +230,14 @@ class FileCancellationToken(CancellationToken):
         super().check(context)
 
 
+def _flat_keys(d: dict[str, Any], prefix: str = "") -> set[str]:
+    """Leaf keys of a nested overlay (``editing_rules.min_shot_sec`` is ``min_shot_sec``)."""
+    out: set[str] = set()
+    for k, v in (d or {}).items():
+        out |= _flat_keys(v) if isinstance(v, dict) else {str(k)}
+    return out
+
+
 class ProductionJob:
     def __init__(self, job_dir: str | Path) -> None:
         self.dir = Path(job_dir).resolve()
@@ -957,6 +965,14 @@ class ProductionJob:
             projected = float(budget.get("spent_usd", 0.0)) + first_cost + attempt_cost_total + first_cost
             if first_cost > 0 and projected > float(budget.get("limit_usd", 0.0)):
                 log["attempts"].append({"attempt": attempts + 1, "correction": current.correction, "accepted": False, "duration_sec": 0.0, "est_external_cost_usd": 0.0, "verdict": f"skipped: projected external cost ${projected:.2f} exceeds the job budget ${float(budget.get('limit_usd', 0.0)):.2f}"})
+                break
+            # V1.8 (T8): the editor's own request wins. A revision that set the cutting rhythm ("more reaction
+            # shots") is not undone by a correction to that rhythm (it raised the minimum shot twice, so the
+            # extra cutaways could not fit)
+            asked = _flat_keys(self.doc.get("revision_overlay") or {}) & ql.CUTTING_RHYTHM_KEYS
+            if asked and _flat_keys(current.correction) & ql.CUTTING_RHYTHM_KEYS:
+                log["attempts"].append({"attempt": attempts + 1, "correction": current.correction, "accepted": False, "duration_sec": 0.0, "est_external_cost_usd": 0.0,
+                                        "verdict": f"skipped: the editor's revision set the cutting rhythm ({', '.join(sorted(asked))})"})
                 break
             ctx.token.check(f"quality loop {agent_id}")
             attempts += 1
