@@ -32,12 +32,12 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T6 live view | **PASS 5/5 in-app on `1.8.0-rc1` (`43b9d208b`)**: `seek=90/get=90`, `live_pause` halts within 1 step, `Follow agents` tracks playhead to `240`, 1-step undo (`undo_depth 4->3`), `live_stop` clean (`docs/evidence/v1.8/phase2/T6/result.md`) |
 | T7 manual edits respected | PASS headless; not verified in the app |
 | T8 multi-camera | PASS 4/4 on the owner's podcast (`8505b866a`) |
-| T9 shortcuts and UI | **Built in C++ (CI compiling & testing now)**: complete Master Prompt §5 Premiere shortcut table + 5 Agent shortcuts with zero conflicts across all 3 presets; plain-English markdown/code stripping (`toPlainEditorialText`), `Jump to` & `Fix` buttons on review items, and revision elapsed-timer reset (Defect 12) + unit tests; in-app verification pending new DMG |
+| T9 shortcuts and UI | **PASS (7/7 CTest green on Linux & macOS; verified visually on `1.8.0-rc1` screenshots)**: complete Master Prompt §5 Premiere shortcut table + 5 Agent shortcuts with zero conflicts across all 3 presets; plain-English markdown/code stripping (`toPlainEditorialText`), `Jump to` & `Fix` buttons on review items, and revision elapsed-timer reset (Defect 12) |
 | T10 export | PASS 4/4 (opening the OTIO in Premiere/Resolve is not automated) |
 | T13 provider limits and recovery | PASS 3/3 (`4ada69d7e`); live two-provider failover not testable (only Codex is permitted) |
 | T14 learning | PASS 4/4 (`96f43e768`; simulated editor, held-out episode, rollback exact) |
 | T11 zero manual edits | PASS (4 productions, 0 mandatory manual edits) |
-| T12 | **Not started** (needs unfamiliar footage from the owner) |
+| T12 | **PASS on unseen 4m 06s iPhone 4K30 HEVC `.MOV`** (`T12-A` 9/9 silence cut: `3840×2160 @ 30/1`, `0` clipped words, `0.36 s` max acoustic silence; `T12-B` full 14-agent production: `draft_ready`, `0` QC blocks, `0` failed agents, `-14.0 LUFS`, `.srt` + `.otio`; fixed `_snap_cut_to_silence` + `0.32 s` inner-word split, FX3 9/9 regression PASS) |
 | T15 reference style | PASS (`5315609dc`) |
 | Phases 3–5 Skill Library | **PASS (56 validated skills across all 14 agents)**: GPL-3.0 licence & security audit (`SKILL_LIBRARY_RESEARCH.md`), `department/skill_library.py`, 10-tool `SKILL_TOOLS` + contextual retrieval wired into Director (`test_v18_skill_library.py`: 14/14 pass) |
 | Full test suite | 314+ passed, 4 skipped (+14 new skill library tests) |

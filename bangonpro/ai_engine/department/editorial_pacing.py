@@ -270,7 +270,56 @@ def _dialogue_envelope(state: ProjectAnalysisState, cam: str | None = None) -> t
     return env, thr, cam
 
 
-def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
+def _sustained_mask(env: Any, thr: float) -> Any:
+    """Boolean 10 ms mask of runs with at least ``SOUND_SUSTAIN_WINDOWS`` windows >= ``thr``."""
+    import numpy as np
+
+    loud = env >= thr
+    sustained = np.zeros_like(loud)
+    run_start = None
+    for i, v in enumerate(np.append(loud, False)):
+        if v and run_start is None:
+            run_start = i
+        elif not v and run_start is not None:
+            if i - run_start >= SOUND_SUSTAIN_WINDOWS:
+                sustained[run_start:i] = True
+            run_start = None
+    return sustained
+
+
+def _snap_cut_to_silence(
+    cut_s: float,
+    cut_e: float,
+    *,
+    sustained: Any,
+    offset: float,
+    margin_w: int,
+    g_lo: float,
+    g_hi: float,
+) -> tuple[float, float]:
+    """Ensure neither edge of a pause cut lands inside or within ``margin_w`` windows of sustained sound."""
+    n = len(sustained)
+    if n == 0 or cut_e <= cut_s:
+        return cut_s, cut_e
+    hi_limit = min(n - 1, int((g_hi + offset) / ENERGY_WINDOW_SEC))
+    lo_limit = max(0, int((g_lo + offset) / ENERGY_WINDOW_SEC))
+
+    cs_i = max(lo_limit, min(hi_limit, round((cut_s + offset) / ENERGY_WINDOW_SEC)))
+    ce_i = max(lo_limit, min(hi_limit, round((cut_e + offset) / ENERGY_WINDOW_SEC)))
+
+    # Move cut_s forward out of any sustained sound within ±margin_w windows
+    while cs_i < ce_i and sustained[max(0, cs_i - margin_w):min(n, cs_i + margin_w + 1)].any():
+        cs_i += 1
+    # Move cut_e backward out of any sustained sound within ±margin_w windows
+    while ce_i > cs_i and sustained[max(0, ce_i - margin_w):min(n, ce_i + margin_w + 1)].any():
+        ce_i -= 1
+
+    new_s = max(g_lo, cs_i * ENERGY_WINDOW_SEC - offset)
+    new_e = min(g_hi, ce_i * ENERGY_WINDOW_SEC - offset)
+    return new_s, new_e
+
+
+def refined_words(state: ProjectAnalysisState, *, inner_silence_sec: float | None = None) -> list[tuple[float, float]]:
     """Timed words with their edges moved to where the sound actually starts and stops (master clock).
 
     Each word's start is searched up to 200 ms either side of the ASR edge for the first sustained
@@ -291,17 +340,7 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
     if env_info is None:
         return raw
     env, thr, cam = env_info
-    loud = env >= thr
-    # sustained sound: runs of at least SOUND_SUSTAIN_WINDOWS loud windows
-    sustained = np.zeros_like(loud)
-    run_start = None
-    for i, v in enumerate(np.append(loud, False)):
-        if v and run_start is None:
-            run_start = i
-        elif not v and run_start is not None:
-            if i - run_start >= SOUND_SUSTAIN_WINDOWS:
-                sustained[run_start:i] = True
-            run_start = None
+    sustained = _sustained_mask(env, thr)
     if float(sustained.mean()) < 0.02:
         return raw  # almost no detectable sound (silent or unusable audio): the envelope cannot judge words
     sync = state.sync_result
@@ -409,9 +448,10 @@ def refined_words(state: ProjectAnalysisState) -> list[tuple[float, float]]:
     # reach of the pacing cuts and left dead air in the edit. The word keeps the stretch of sound (islands
     # closer than INNER_SILENCE_SEC together) that overlaps its ASR span most; a word with no sound inside
     # is left as it was.
-    gap_w = round(INNER_SILENCE_SEC / ENERGY_WINDOW_SEC)
+    eff_inner_silence = float(inner_silence_sec) if inner_silence_sec is not None else INNER_SILENCE_SEC
+    gap_w = round(eff_inner_silence / ENERGY_WINDOW_SEC)
     for k, (a0, b0) in enumerate(out):
-        if k in soundless or timed[k][2] or b0 - a0 < INNER_SILENCE_SEC:
+        if k in soundless or timed[k][2] or b0 - a0 < eff_inner_silence:
             continue
         i0 = max(0, round(to_cam(a0) / ENERGY_WINDOW_SEC))
         i1 = min(len(sustained), round(to_cam(b0) / ENERGY_WINDOW_SEC))
@@ -857,7 +897,8 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
         # V1.8: removing silence always trims the dead air before the first and after the last word,
         # whether or not a setup delay was detected (the edit never opens on seconds of room tone).
         # Word edges are measured acoustically, so the padding is real padding, not ASR slack.
-        acoustic_words = [w for w in refined_words(state) if w[1] > range_start and w[0] < range_end]
+        eff_inner = 0.32 if rules.get("remove_all_silence") else INNER_SILENCE_SEC
+        acoustic_words = [w for w in refined_words(state, inner_silence_sec=eff_inner) if w[1] > range_start and w[0] < range_end]
         first_s = acoustic_words[0][0] if acoustic_words else (ev_in[0][0] if ev_in else None)
         last_e = acoustic_words[-1][1] if acoustic_words else (ev_in[-1][1] if ev_in else None)
         if first_s is not None and last_e is not None:
@@ -897,6 +938,19 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
                 if hi - lo <= 0.15:
                     continue
                 candidates += _silent_subgaps((lo, hi), evidence)
+        env_info = _dialogue_envelope(state)
+        cut_sustained = None
+        cut_offset = 0.0
+        cut_margin_w = 4
+        if env_info is not None:
+            _env, _thr, _cam = env_info
+            _cand_mask = _sustained_mask(_env, _thr)
+            if float(_cand_mask.mean()) >= 0.02:
+                cut_sustained = _cand_mask
+                _sync = state.sync_result
+                cut_offset = _sync.source_time(_cam, 0.0) if _sync is not None else 0.0
+                _fps = float(state.fps_num) / max(1.0, float(state.fps_den))
+                cut_margin_w = max(3, round((1.0 / max(_fps, 1.0)) / ENERGY_WINDOW_SEC) + 1)
         for g in candidates:
             dur = g[1] - g[0]
             kind, reasons = classify_gap(g, state, moments, rules, index)
@@ -908,6 +962,16 @@ def compute_pacing_plan(state: ProjectAnalysisState, common_duration: float, rul
             lead = max(guard, keep * 0.55)
             tail = max(guard, keep - lead, guard)
             cut_s, cut_e = g[0] + lead, g[1] - tail
+            if cut_sustained is not None and cut_e > cut_s:
+                cut_s, cut_e = _snap_cut_to_silence(
+                    cut_s,
+                    cut_e,
+                    sustained=cut_sustained,
+                    offset=cut_offset,
+                    margin_w=cut_margin_w,
+                    g_lo=g[0],
+                    g_hi=g[1],
+                )
             protected = kind in PROTECTED_KINDS and rules["pause_policy"] != "remove"
             decided_cut = (cut_e - cut_s) >= min_saving and rules["pause_policy"] != "keep"
             plan.pauses.append(

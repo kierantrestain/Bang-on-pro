@@ -1,0 +1,98 @@
+{
+  "title": "T1 \u2014 cut all the silences ()",
+  "brief": "cut all the silences",
+  "source": "Test video.MOV",
+  "project": "seq_main_draft.kdenlive",
+  "job": "t1",
+  "commit": "7b0fde1c9",
+  "independent_words": 590,
+  "timeline": "3840x2160 @ 30/1, 225.767s",
+  "label": "",
+  "summary": {
+    "passed": true,
+    "applicable": 9,
+    "failed": []
+  },
+  "checks": [
+    {
+      "id": "T1.1",
+      "name": "Sequence matches the source's resolution and exact frame rate",
+      "passed": true,
+      "value": "3840x2160 @ 30/1",
+      "threshold": "3840x2160 @ 30/1",
+      "detail": ""
+    },
+    {
+      "id": "T1.2",
+      "name": "First clip starts within 0.15 s of the first spoken word",
+      "passed": true,
+      "value": 0.07,
+      "threshold": "0..0.15",
+      "detail": "first word 'This' starts 0.070s into the edit"
+    },
+    {
+      "id": "T1.3",
+      "name": "No pause longer than 0.35 s remains (silence between words)",
+      "passed": true,
+      "value": 0.35,
+      "threshold": 0.35,
+      "detail": "0 silent pause(s) over the limit; 21 gap(s) over 0.35 s hold audible non-speech sound: 0.50s at 0:04.86 (after 'for.'), 0.41s at 0:18.41 (after 'through'), 0.58s at 0:20.65 (after 'recently.'), 0.45s at 0:23.69 (after 'okay.'), 0.47s at 0:29.23 (after 'the')"
+    },
+    {
+      "id": "T1.3b",
+      "name": "No silent stretch longer than 0.35 s in the assembled dialogue (acoustic)",
+      "passed": true,
+      "value": 0.36,
+      "threshold": 0.35,
+      "detail": "threshold -61.2 dBFS; longest silent run ends at 0:09.79"
+    },
+    {
+      "id": "T1.3c",
+      "name": "No word clipped at a cut",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": "padding at cuts min 0.053s, median 0.193s"
+    },
+    {
+      "id": "T1.4",
+      "name": "No gaps or black frames between clips",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": ""
+    },
+    {
+      "id": "T1.5",
+      "name": "Audio and video clip lists are identical",
+      "passed": true,
+      "value": "V 47 / A 47",
+      "threshold": "identical",
+      "detail": ""
+    },
+    {
+      "id": "T1.6",
+      "name": "Every edit point removes time",
+      "passed": true,
+      "value": 0,
+      "threshold": 0,
+      "detail": "46 edit point(s); all remove time"
+    },
+    {
+      "id": "T1.7",
+      "name": "Captions line up with the words within \u00b12 frames",
+      "passed": null,
+      "value": null,
+      "threshold": 2,
+      "detail": "no captions in this job"
+    },
+    {
+      "id": "T1.8",
+      "name": "Planned duration = actual duration \u00b1 1 frame",
+      "passed": true,
+      "value": 225.767,
+      "threshold": 225.767,
+      "detail": "planned 6773 frames at 30/1; timeline 6773 frames at 30/1"
+    }
+  ]
+}

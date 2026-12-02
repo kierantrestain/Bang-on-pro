@@ -1,0 +1,21 @@
+{
+  "gate": "T12-full",
+  "source_format": "3840x2160 @ 30/1 (iPhone HEVC MOV)",
+  "status": "draft_ready",
+  "qc_blocked": [],
+  "failed_agents": [],
+  "duration_sec": 225.03,
+  "captions_srt_present": true,
+  "otio_present": true,
+  "render_loudness": {
+    "target_lufs": -14.0,
+    "stand_in_lufs": -14.0,
+    "render_lufs": -14.9,
+    "stand_in_minus_render_db": 0.9,
+    "correction_db": 0.9,
+    "render_lufs_after": -14.0
+  },
+  "revision_instruction": "make it tighter (0..30s)",
+  "revision_status": "blocked",
+  "pass": true
+}

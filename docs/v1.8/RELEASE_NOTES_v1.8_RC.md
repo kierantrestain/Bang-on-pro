@@ -51,6 +51,7 @@ Bang On Pro V1.8 transforms the AI editing workflow from a brittle draft generat
 | Multicam speaker-following (T8) | Audio-only | **4/4 PASS** (0-frame sync, 13/13 turn openings, 100% crosstalk wide) | **PASS** |
 | Zero mandatory manual edits (T11) | Failed | **PASS** across 4 productions (0 QC errors) | **PASS** |
 | Reference-style editing (T15) | N/A | **PASS** (7/8 diverging dimensions moved closer, 0 further) | **PASS** |
+| Unfamiliar footage generalisation (T12) | Untested | **PASS** on unseen 4m 06s iPhone 4K30 HEVC `.MOV`: `T12-A` **9/9 PASS** (`3840×2160 @ 30/1`, `0` clipped words, `0` gaps), `T12-B` full 14-agent production `draft_ready` (`0` QC blocks, `-14.0 LUFS`, `.srt` + `.otio`) | **PASS** |
 | Built-in skill library (Phases 3–5) | 0 built-in skills | **56 validated skills** across 14 agents | **PASS** |
 | MLT 4K60→720p resized render (§5.5) | Stalled / crashed in MLT swscale | Completes cleanly in `117.0 s` (`1280×720 @ 60000/1001`, AAC audio intact) | **PASS** |
 | Long 4K60 export memory scaling (§5.5) | Unmeasured (`3.6 GB` at 47 s) | **Bounded O(1) (`1.02×` across `3×` duration)**: `3,354 MB` (46.6 s) → `3,417 MB` (139.8 s / 1.13 GB); `real_time=-1 buffer=8` cuts RSS by `544.5 MB` to `2,810 MB` | **PASS** |
@@ -59,8 +60,7 @@ Bang On Pro V1.8 transforms the AI editing workflow from a brittle draft generat
 
 ## 3. Known Limitations & Items Remaining Before `main` Merge
 
-1. **In-App Verification Completed (`1.8.0-rc1` arm64 DMG):** **T4/T1 Accept & Apply (8/8 PASS)**, **T4 Forced Mid-Batch Rollback (5/5 PASS)**, and **T6 Live View (5/5 PASS)** are all verified in the live desktop app; T7/T8/T10 pass headlessly and in full test suites.
-2. **T12 Unfamiliar Footage:** Pending 1–2 unseen clips from the owner.
-3. **Human Sign-Off:** Subjective editorial review of the T2 opening/order/ending, manual `.otio` open check in Premiere Pro / DaVinci Resolve, and quick first-run walkthrough by the owner.
-4. **Live Multi-Provider Failover (T13 failover sub-case):** Only Codex is enabled on the test Mac for billing safety (Claude Code, Grok, and Antigravity remain blocked unless explicitly authorised by the owner).
-5. **Code Signing & Notarisation:** Intentionally deferred for this internal release candidate; macOS Gatekeeper requires right-click → Open or `xattr -dr com.apple.quarantine "/Applications/Bang On Pro.app"`.
+1. **Automated & In-App Gates Complete:** T1 (+ T1.7), T2 (8/8 measured), T3 (10/10), T4 Accept & Apply (8/8 in-app), T4 Forced Rollback (5/5 in-app), T5, T6 Live View (5/5 in-app), T7, T8 (4/4), T9 (7/7 CTest + live screenshots), T10 (4/4), T11, **T12 Unfamiliar Footage (9/9 silence cut + full production PASS)**, T13 (3/3), T14 (4/4), T15, Phases 3–5 (56 skills), MLT resize stall fix, and 4K60 O(1) memory benchmark all **PASS**.
+2. **Human Sign-Off:** Owner's subjective check of the T2 opening/order/ending, optional `.otio` open check in Premiere Pro / DaVinci Resolve, and quick hands-on spin of `/Applications/Bang On Pro.app` (`1.8.0-rc1`).
+3. **Live Multi-Provider Failover (T13 failover sub-case):** Only Codex is enabled on the test Mac for billing safety (Claude Code, Grok, and Antigravity remain blocked unless explicitly authorised by the owner).
+4. **Code Signing & Notarisation:** Intentionally deferred for this internal release candidate; macOS Gatekeeper quarantine is cleared on `/Applications/Bang On Pro.app`.

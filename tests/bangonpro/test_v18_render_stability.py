@@ -173,3 +173,21 @@ def test_t6_live_view_verifier_checks_pause_playhead_and_single_step_undo():
     assert res["pass"] is True
     assert len(res["checks"]) == 5
 
+
+def test_snap_cut_to_silence_pushes_edges_out_of_sustained_sound():
+    import numpy as np
+
+    from bangonpro.ai_engine.department.editorial_pacing import _snap_cut_to_silence
+
+    # 10 ms windows over 2.0 s: sound runs [0.00..0.30] and [1.50..2.00], silence in (0.30..1.50)
+    sustained = np.zeros(200, dtype=bool)
+    sustained[0:30] = True
+    sustained[150:200] = True
+
+    # Proposed cut [0.25, 1.55] starts inside sound and ends inside sound; must snap cleanly into silence
+    s, e = _snap_cut_to_silence(0.25, 1.55, sustained=sustained, offset=0.0, margin_w=4, g_lo=0.20, g_hi=1.60)
+    assert s >= 0.34, f"cut_s stayed too close to sound: {s}"
+    assert e <= 1.46, f"cut_e stayed too close to sound: {e}"
+    assert e - s > 1.0
+
+
