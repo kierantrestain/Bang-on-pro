@@ -600,7 +600,8 @@ def main(argv: list[str] | None = None) -> int:
     result["revision"]["review_items"] = review_rev
     if rec.get("status") != "draft_ready" or not outside_same:
         blocked_rev = (qc_blocked_rev or {}).get("codes") if rec.get("status") == "completed_with_errors" else None
-        failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}" + (f" (QC blocked: {blocked_rev})" if blocked_rev else "")
+        failures.append(f"revision {rec.get('status')} / outside range unchanged={outside_same}"
+                        + (f" (QC blocked: {blocked_rev}: {(qc_blocked_rev or {}).get('items', [])[:3]})" if blocked_rev else "")
                         + (f" (agents not completed: {failed_rev})" if failed_rev else "")
                         + (f" (job error: {str(job_error_rev)[:200]})" if job_error_rev else "")
                         + (f" (qc_blocked: {qc_blocked_rev})" if qc_blocked_rev and not blocked_rev else "")

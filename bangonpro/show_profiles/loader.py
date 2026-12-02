@@ -304,19 +304,25 @@ def validate_show_profile(profile: dict[str, Any]) -> dict[str, Any]:
     return profile
 
 
+def profile_files(directory: Path) -> list[Path]:
+    """The profile files in a folder: ``*.json`` without hidden files or the ``._*`` resource forks macOS writes
+    beside files on ExFAT/FAT drives and in copied folders (V1.8: one stopped a job loading a learned style)."""
+    return sorted(p for p in Path(directory).glob("*.json") if not p.name.startswith("."))
+
+
 def list_show_profiles(
     custom_dirs: Iterable[str | Path] | str | Path | None = None,
 ) -> list[str]:
     """Return sorted profile IDs of all built-in and optional custom Show Profiles."""
-    profile_ids: set[str] = {p.stem for p in get_profiles_dir().glob("*.json")}
+    profile_ids: set[str] = {p.stem for p in profile_files(get_profiles_dir())}
     for cdir in _normalize_custom_dirs(custom_dirs):
-        for path in cdir.glob("*.json"):
+        for path in profile_files(cdir):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 pid = str(data.get("profile_id") or path.stem).strip()
                 if pid:
                     profile_ids.add(pid)
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):  # unreadable or not JSON (UnicodeDecodeError is a ValueError)
                 continue
     return sorted(profile_ids)
 
@@ -335,21 +341,23 @@ def resolve_show_profile_path(
     name = str(profile_ref)
     for directory in search_dirs:
         if not name.endswith(".json"):
-            by_id = directory / f"{name}.json"
-            if by_id.is_file():
-                return by_id.resolve()
+            # a learned style is saved under a slug ("ref-style" -> ref_style.json); either spelling finds it
+            for stem in dict.fromkeys((name, name.replace("-", "_"))):
+                by_id = directory / f"{stem}.json"
+                if by_id.is_file():
+                    return by_id.resolve()
         by_name = directory / name
         if by_name.is_file():
             return by_name.resolve()
 
     # Fallback: scan custom_dirs for matching profile_id field inside JSON
     for directory in _normalize_custom_dirs(custom_dirs):
-        for path in sorted(directory.glob("*.json")):
+        for path in profile_files(directory):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if data.get("profile_id") == name:
                     return path.resolve()
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 continue
 
     available = ", ".join(list_show_profiles(custom_dirs=custom_dirs))

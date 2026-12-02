@@ -1149,6 +1149,23 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
         )
         kf = _add_animation(cid, dur_f, "slide_down", f"topic card '{card['title']}'")
         report.append({"graphic_id": cid, "kind": "topic_card", "template": tc_name, "start_sec": card["start_sec"], "duration_sec": card["duration_sec"], "animation": "slide_down", "keyframes": kf, **eg.validate_graphic(spec=tc_spec, position=str(tc_spec["position"]), width=width, height=height, title=card["title"], subtitle=card["subtitle"], duration_sec=card["duration_sec"], min_sec=2.5, max_sec=6.0)})
+    # V1.8 (T15): full-screen cards when the style cuts to them (a learned reference style sets the share)
+    cards = eg.plan_fullscreen_cards(st, reserved) if st.rough_cut_shots or st.transcript_segments else []
+    fc_name, fc_spec, _ = eg.get_template("fullscreen_card", "fullscreen_card")
+    for k, card in enumerate(cards, start=1):
+        dur_f = max(4, st.sec_to_frame(card["duration_sec"]))
+        xml = agq.generate_kdenlive_fullscreen_card_xml(title=card["title"], subtitle=card["subtitle"], width=width, height=height, accent_hex=accent,
+                                                        duration_frames=dur_f, font_family=font)
+        cid = f"card_{k:02d}"
+        b.add_operation(
+            "place_clip", clip_id=cid, track_id="V2", in_frame=0, out_frame=max(0, dur_f - 1), timeline_start=st.sec_to_frame(card["start_sec"]),
+            params={"clip_kind": "kdenlivetitle", "display_name": f"Card: {card['title']}", "title": card["title"], "subtitle": card["subtitle"], "template": fc_name,
+                    "position": "fullscreen", "kdenlive_title_xml": xml},
+            confidence=0.8, rationale=f"Full-screen card at {card['start_sec']:.1f}s: the style spends {float(rules.get('fullscreen_card_share', 0.0)):.0%} of the programme on cards",
+        )
+        report.append({"graphic_id": cid, "kind": "fullscreen_card", "template": fc_name, "start_sec": card["start_sec"], "duration_sec": card["duration_sec"], "animation": "cut",
+                       "keyframes": None, **eg.validate_graphic(spec=fc_spec, position="center", width=width, height=height, title=card["title"], subtitle=card["subtitle"],
+                                                               duration_sec=card["duration_sec"], min_sec=2.5, max_sec=6.0)})
     title_added = False
     if want_title:
         t_name, t_spec, _ = eg.get_template(str(templates.get("title_card_template", "episode_opener")), "title_card")
@@ -1261,10 +1278,10 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
     return AgentOutcome(
         batches=[b.build()] if b.operation_count else [],
         confidence=0.95 if all(r.get("tier", 1) < 3 for r in st.metadata.get("lower_third_plan", [])) else 0.8,
-        summary=f"{n} lower thirds" + (f", {len(topic_cards)} topic cards" if topic_cards else "") + (", title card" if title_added else "") + (f", {len(placed_mg)} motion graphics" if placed_mg else "") + (f"; intro={intro.get('intro_asset')}" if intro.get("intro_asset") else ""),
+        summary=f"{n} lower thirds" + (f", {len(topic_cards)} topic cards" if topic_cards else "") + (f", {len(cards)} full-screen cards" if cards else "") + (", title card" if title_added else "") + (f", {len(placed_mg)} motion graphics" if placed_mg else "") + (f"; intro={intro.get('intro_asset')}" if intro.get("intro_asset") else ""),
         rationale="Editable native kdenlivetitle graphics animated via MLT qtblend keyframes; collision-free V2 placement with caption-band awareness; title/action-safe and contrast validated",
         review_items=review,
-        metrics={"lower_thirds": n, "topic_cards": len(topic_cards), "motion_graphics": len(placed_mg), "animated_graphics": len(report), "safe_area_failures": sum(1 for r in report if not r["inside_title_safe"])},
+        metrics={"lower_thirds": n, "topic_cards": len(topic_cards), "fullscreen_cards": len(cards), "motion_graphics": len(placed_mg), "animated_graphics": len(report), "safe_area_failures": sum(1 for r in report if not r["inside_title_safe"])},
         est_external_cost_usd=0.0,
     )
 

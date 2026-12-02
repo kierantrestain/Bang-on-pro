@@ -1214,6 +1214,49 @@ def emit_otio_timeline(
     return out_path
 
 
+MELT_STALL_SEC = 120.0  # a render whose frame counter has not moved for this long is stuck, not slow
+
+
+def run_melt_watched(cmd: list[str], *, env: dict[str, str], stall_sec: float | None = None) -> tuple[int, str]:
+    """Run melt and stop it if it stops making progress (V1.8).
+
+    MLT stalled for good half way through the T15 FX3 draft whenever an output size was asked for (a frame counter
+    frozen for 20 minutes); without a watchdog the export would never return. Progress is melt's own
+    "Current Frame" counter on stderr. Returns ``(returncode, stderr tail)``; a stall is returncode -9 with the
+    frame it stopped at."""
+    import re as _re
+    import threading
+    import time as _time
+
+    limit = float(os.environ.get("BANGONPRO_MELT_STALL_SEC", stall_sec if stall_sec is not None else MELT_STALL_SEC))
+    proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    state = {"frame": -1, "moved": _time.monotonic(), "tail": b""}
+
+    def read() -> None:
+        assert proc.stderr is not None
+        while True:
+            chunk = proc.stderr.read1(4096) if hasattr(proc.stderr, "read1") else proc.stderr.read(4096)
+            if not chunk:
+                return
+            state["tail"] = (state["tail"] + chunk)[-8000:]
+            frames = _re.findall(rb"Current Frame:\s*(\d+)", chunk)
+            if frames and int(frames[-1]) != state["frame"]:
+                state["frame"], state["moved"] = int(frames[-1]), _time.monotonic()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    while proc.poll() is None:
+        _time.sleep(1.0)
+        if _time.monotonic() - state["moved"] > limit:
+            proc.kill()
+            proc.wait()
+            reader.join(timeout=5)
+            text = state["tail"].decode("utf-8", "replace")
+            return -9, f"melt stopped making progress at frame {state['frame']} for {limit:.0f} s and was stopped. {text[-600:]}"
+    reader.join(timeout=5)
+    return int(proc.returncode or 0), state["tail"].decode("utf-8", "replace")
+
+
 def melt_env() -> dict[str, str]:
     """Environment for a melt subprocess: OpenCV's wheel (imported by scenedetect) points
     QT_QPA_PLATFORM_PLUGIN_PATH at its own bundled Qt plugins, which MLT's Qt module cannot load."""
@@ -1284,10 +1327,10 @@ def render_kdenlive_project_with_melt(
         "ac=2",
         *(consumer_props or []),
     ]
-    proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
-    if proc.returncode != 0:
+    rc, stderr_tail = run_melt_watched(cmd, env=env)
+    if rc != 0:
         raise RuntimeError(
-            f"melt render failed (rc={proc.returncode}): {proc.stderr[-1000:]}"
+            f"melt render failed (rc={rc}): {stderr_tail[-1000:]}"
         )
 
     if not out_mp4.is_file() or out_mp4.stat().st_size == 0:

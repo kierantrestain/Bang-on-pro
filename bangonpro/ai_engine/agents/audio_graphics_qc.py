@@ -411,6 +411,40 @@ def generate_kdenlive_lower_third_xml(
     )
 
 
+def generate_kdenlive_fullscreen_card_xml(
+    *,
+    title: str,
+    subtitle: str = "",
+    width: int = 1920,
+    height: int = 1080,
+    accent_hex: str = "#FF5A1F",
+    duration_frames: int = 100,
+    font_family: str = "DejaVu Sans",
+) -> str:
+    """A full-screen graphics card (V1.8, reference styles that cut to cards): an opaque background darkened from the
+    accent, an accent bar and a large title in the middle third, inside the title-safe area. The dialogue carries on
+    underneath; the picture is covered for the card's length."""
+    r, g, b = _hex_to_rgb(accent_hex)
+    bg = tuple(max(0, min(255, round(c * 0.35 + 8))) for c in (r, g, b))
+    x0 = round(width * 0.10)
+    title_px = max(28, round(height * 0.072))
+    sub_px = max(18, round(height * 0.034))
+    bar_w, bar_h = max(12, round(width * 0.006)), round(height * 0.20)
+    y_bar = round(height * 0.38)
+    return (
+        f'<kdenlivetitle LC_NUMERIC="C" duration="{duration_frames}" out="{max(0, duration_frames - 1)}" width="{width}" height="{height}">'
+        f'<item type="QGraphicsRectItem" z-index="0"><position x="0" y="0"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+        f'<content rect="0,0,{width},{height}" brushcolor="{bg[0]},{bg[1]},{bg[2]},255" pencolor="0,0,0,0" penwidth="0"/></item>'
+        f'<item type="QGraphicsRectItem" z-index="1"><position x="{x0}" y="{y_bar}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+        f'<content rect="0,0,{bar_w},{bar_h}" brushcolor="{r},{g},{b},255" pencolor="0,0,0,0" penwidth="0"/></item>'
+        f'<item type="QGraphicsTextItem" z-index="2"><position x="{x0 + bar_w + 30}" y="{y_bar}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+        f'<content font="{saxutils.escape(font_family)}" font-pixel-size="{title_px}" font-weight="700" font-color="255,255,255,255">{saxutils.escape(title)}</content></item>'
+        f'<item type="QGraphicsTextItem" z-index="3"><position x="{x0 + bar_w + 30}" y="{y_bar + round(title_px * 1.5)}"><transform>1,0,0,0,1,0,0,0,1</transform></position>'
+        f'<content font="{saxutils.escape(font_family)}" font-pixel-size="{sub_px}" font-weight="400" font-color="{min(255, r + 60)},{min(255, g + 60)},{min(255, b + 60)},255">{saxutils.escape(subtitle)}</content></item>'
+        f"</kdenlivetitle>"
+    )
+
+
 def _speaker_matches_filter(speaker: str, target_speakers: list[str]) -> bool:
     if not target_speakers:
         return True

@@ -20,7 +20,6 @@ SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL
 from __future__ import annotations
 
 import re
-
 from typing import Any
 
 from bangonpro.ai_engine.department import editorial_text as et
@@ -33,6 +32,8 @@ TEMPLATES: dict[str, dict[str, Any]] = {
     "sports_score_bar": {"kind": "lower_third", "box_w": 0.46, "box_h": 0.11, "title_px": 0.040, "sub_px": 0.024, "position": "bottom_left"},
     "episode_opener": {"kind": "title_card", "box_w": 0.60, "box_h": 0.20, "title_px": 0.060, "sub_px": 0.030, "position": "center"},
     "topic_card": {"kind": "topic_card", "box_w": 0.50, "box_h": 0.09, "title_px": 0.036, "sub_px": 0.022, "position": "top_left"},
+    # V1.8: the text block of a full-screen card (the card itself covers the frame); checked against title safe
+    "fullscreen_card": {"kind": "fullscreen_card", "box_w": 0.80, "box_h": 0.30, "title_px": 0.072, "sub_px": 0.034, "position": "center"},
 }
 # Names used by the built-in show profiles (same geometry families)
 for _alias, _base in (
@@ -46,7 +47,7 @@ for _alias, _base in (
     ("studio_opener", "episode_opener"),
 ):
     TEMPLATES[_alias] = dict(TEMPLATES[_base])
-_KIND_DEFAULT = {"lower_third": "studio_clean_bar", "title_card": "episode_opener", "topic_card": "topic_card"}
+_KIND_DEFAULT = {"lower_third": "studio_clean_bar", "title_card": "episode_opener", "topic_card": "topic_card", "fullscreen_card": "fullscreen_card"}
 RESHOW_DEFAULT: dict[str, float] = {"daily_news": 300.0, "podcast": 900.0, "interview": 900.0, "gameshow": 600.0, "sports_discussion": 600.0, "social": 0.0, "youtube": 600.0}
 TITLE_SAFE = 0.90
 ACTION_SAFE = 0.93
@@ -176,6 +177,52 @@ def plan_topic_cards(state: Any, occupied: list[tuple[float, float]]) -> list[di
     return cards
 
 
+def plan_fullscreen_cards(state: Any, occupied: list[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Full-screen cards when the style cuts to them (V1.8, T15: a reference spent ~19% of its programme on cards).
+
+    ``graphics_rules.fullscreen_card_share`` (learned from a reference) sets how much of the edited programme the
+    cards cover. Cards start on a sentence, spread evenly, keep clear of the opening and ending and of other graphics,
+    and carry the sentence's opening words (the Director's ``bop_add_graphic`` makes content-aware cards: lists,
+    stats). The dialogue carries on under them."""
+    rules = state.profile.get("graphics_rules", {}) or {}
+    share = float(rules.get("fullscreen_card_share", 0.0) or 0.0)
+    if share < 0.08:
+        return []
+    shots = state.rough_cut_shots
+    programme = float(shots[-1].timeline_out_sec) if shots else max((s.end_sec for s in state.transcript_segments), default=0.0)
+    dur = float(min(6.0, max(2.5, float(rules.get("fullscreen_card_sec", 3.5)))))
+    n = round(min(0.35, share) * programme / dur)
+    if n < 1 or programme < 4 * dur:
+        return []
+    starts = []
+    for t in et.sentence_starts([x for x in state.transcript_segments if not x.deleted]):
+        e = _to_edited(state, t)
+        if e is not None and 3.0 <= e <= programme - dur - 3.0:
+            starts.append((e, t))
+    cards: list[dict[str, Any]] = []
+    for k in range(n):
+        target = programme * (k + 0.5) / n
+        for e, t in sorted(starts, key=lambda p: abs(p[0] - target)):
+            win = (round(e, 3), round(e + dur, 3))
+            if abs(e - target) > programme / n / 2 or not _free(win, occupied, gap=1.0):
+                continue
+            # the opening words of the sentence that starts here (up to seven, or to its end)
+            words: list[str] = []
+            for w in sorted((w for x in state.transcript_segments if not x.deleted for w in et.segment_words(x) if float(w["start_sec"]) >= t - 1e-3),
+                            key=lambda w: float(w["start_sec"])):
+                if et.is_speech_token(w.get("word")):
+                    words.append(str(w["word"]).strip())
+                if et.ends_sentence(str(w.get("word", ""))) or len(words) >= 7:
+                    break
+            title = " ".join(words).rstrip(",;:") + ("…" if words and not et.ends_sentence(words[-1]) else "")
+            if not title:
+                continue
+            cards.append({"start_sec": win[0], "duration_sec": dur, "title": title, "subtitle": "", "at_master_sec": round(t, 3)})
+            occupied.append(win)
+            break
+    return sorted(cards, key=lambda c: c["start_sec"])
+
+
 def plan_lower_thirds(state: Any, occupied: list[tuple[float, float]] | None = None) -> list[dict[str, Any]]:
     """Context-aware lower-third windows on the edited timeline (dict rows; see module doc)."""
     from bangonpro.ai_engine.department.editorial_pacing import format_key
@@ -292,6 +339,7 @@ __all__ = [
     "TITLE_SAFE",
     "geometry",
     "get_template",
+    "plan_fullscreen_cards",
     "plan_lower_thirds",
     "plan_topic_cards",
     "register_template",

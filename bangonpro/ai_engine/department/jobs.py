@@ -26,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -228,6 +229,32 @@ class FileCancellationToken(CancellationToken):
     def check(self, context: str = "") -> None:
         self._poll()
         super().check(context)
+
+
+def _with_render_trim(batches: list[dict[str, Any]], correction_db: float) -> list[dict[str, Any]]:
+    """The dialogue's final trim moved by ``correction_db`` (measured on the MLT render); a trim is added after the
+    last dialogue filter when the chain had none. The agents' stored batches are left as they were."""
+    if abs(correction_db) < 1e-6:
+        return batches
+    out = copy.deepcopy(batches)
+    for b in out:
+        for op in b.get("operations", []):
+            p = op.get("params") or {}
+            if op.get("type") == "add_audio_filter" and p.get("filter_id") == "flt_a1_loudness_trim":
+                lvl = round(float((p.get("mlt_params") or {}).get("level", 0.0)) + correction_db, 2)
+                op["params"] = {**p, "mlt_params": {**(p.get("mlt_params") or {}), "level": lvl, "gain": f"{lvl:.2f}dB"}, "ffmpeg_filter": f"volume={lvl:.2f}dB"}
+                return out
+    for b in reversed(out):
+        ops = b.get("operations", [])
+        idx = [i for i, op in enumerate(ops) if op.get("type") == "add_audio_filter" and op.get("track_id") == "A1"]
+        if idx:
+            lvl = round(correction_db, 2)
+            ops.insert(idx[-1] + 1, {"op_id": f"{ops[idx[-1]].get('op_id', 'audio')}_render_trim", "type": "add_audio_filter", "confidence": 0.95, "track_id": "A1",
+                                     "params": {"filter_id": "flt_a1_loudness_trim", "mlt_service": "volume", "mlt_params": {"level": lvl, "gain": f"{lvl:.2f}dB"},
+                                                "ffmpeg_filter": f"volume={lvl:.2f}dB"},
+                                     "rationale": f"The draft measured {-lvl:+.1f} dB from its loudness target as MLT renders it"})
+            return out
+    return out
 
 
 def _flat_keys(d: dict[str, Any], prefix: str = "") -> set[str]:
@@ -1100,6 +1127,7 @@ class ProductionJob:
         if token is not None:
             token.check("building the edited sequence")
         self.rebuild_draft(st)
+        self._match_rendered_loudness(st)
         self._finalising("Running final checks on the edited sequence")
         # The same independent draft QC the agents' tasks use checks the timeline that was actually emitted.
         for d in (self.doc.get("draft_qc") or {}).get("defects", []):
@@ -1176,9 +1204,61 @@ class ProductionJob:
             out.append(nb)
         return out
 
+    def _render_lufs(self) -> float | None:
+        """Integrated loudness of the emitted draft's sound as MLT renders it (audio only: no picture decoded)."""
+        from bangonpro.ai_engine.project_builder import melt_env, run_melt_watched
+
+        project = Path(str((self.doc.get("artifacts") or {}).get("kdenlive_project") or ""))
+        if not project.is_file() or shutil.which("melt") is None or shutil.which("ffmpeg") is None:
+            return None
+        out = self.draft_dir / "loudness_check.wav"
+        try:
+            rc, _ = run_melt_watched(["melt", str(project), "-consumer", f"avformat:{out}", "video_off=1", "acodec=pcm_s16le", "ar=48000", "ac=2"], env=melt_env())
+            if rc != 0 or not out.is_file():
+                return None
+            res = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-nostats", "-i", str(out), "-af", "ebur128", "-f", "null", "-"],
+                                 capture_output=True, text=True, timeout=1800, check=False)
+            found = re.findall(r"I:\s+(-?\d+(?:\.\d+)?) LUFS", res.stderr)
+            return float(found[-1]) if found else None
+        finally:
+            for f in (out, out.with_name("._" + out.name)):
+                f.unlink(missing_ok=True)
+
+    def _match_rendered_loudness(self, st: ProjectAnalysisState) -> None:
+        """V1.8 (T15): the dialogue lands on its target as the app renders it.
+
+        The Audio Engineer sets its final trim through an ffmpeg stand-in for MLT's chain (``loudnorm`` for MLT's
+        ``dynamic_loudness``), and the two disagree: both T15 renders and T10's master came out ~0.7-1.3 dB under
+        target. The emitted draft's sound is rendered through MLT once, the trim is corrected by the difference, and
+        Quality Control's stand-in reading is calibrated by the same difference so it judges what is heard."""
+        dl = st.metadata.get("dialogue_loudness") or {}
+        twin, target = dl.get("lufs"), dl.get("target_lufs")
+        if not getattr(st.intent, "restore_audio", False) or twin is None or target is None:
+            return
+        self._finalising("Measuring the programme's loudness as the app plays it")
+        measured = self._render_lufs()
+        cal = dict(st.metadata.get("render_loudness") or {})
+        if measured is None:
+            cal["why"] = "the draft's sound could not be rendered through MLT"
+            st.metadata["render_loudness"] = self.doc["render_loudness"] = cal
+            return
+        prev = float(cal.get("correction_db") or 0.0)
+        corr = round(max(-6.0, min(6.0, float(target) - measured)), 2)
+        # the stand-in never carries the render correction: compare it with the render as it would be without it
+        cal.update({"target_lufs": float(target), "stand_in_lufs": float(twin), "render_lufs": measured,
+                    "stand_in_minus_render_db": round(float(twin) - (measured - prev), 2)})
+        st.metadata["render_loudness"] = cal
+        self.doc["render_loudness"] = cal  # visible in the job (and its summary): what the app's render measures
+        if abs(corr) < 0.3:
+            cal["render_lufs_after"] = measured
+            return
+        cal["correction_db"] = round(prev + corr, 2)
+        self.rebuild_draft(st)
+        cal["render_lufs_after"] = self._render_lufs()
+
     def rebuild_draft(self, st: ProjectAnalysisState | None = None) -> dict[str, Any]:
         st = st or self.state or self._latest_state()
-        batches = self.included_batches(st)
+        batches = _with_render_trim(self.included_batches(st), float((st.metadata.get("render_loudness") or {}).get("correction_db") or 0.0))
         cmds_path = write_json_atomic(
             self.draft_dir / "timeline_commands.json",
             {

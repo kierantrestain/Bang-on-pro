@@ -509,6 +509,14 @@ def _loudness_defects(v: DraftView) -> list[dict[str, Any]]:
         target = float((eff.get("audio_rules") or {}).get("target_lufs", eff.get("target_lufs", -14.0)) or -14.0)
     lufs, how = _dialogue_lufs(v)
     v.st.metadata["dialogue_loudness"] = {"lufs": lufs, "target_lufs": target, "method": how}
+    # V1.8: the stand-in chain is calibrated against the draft's MLT render (what the app plays) when measured
+    cal = v.st.metadata.get("render_loudness") or {}
+    offset = cal.get("stand_in_minus_render_db")
+    if lufs is not None and offset is not None:
+        # the stand-in measures the chain without the render correction; the draft carries it
+        lufs = round(lufs - float(offset) + float(cal.get("correction_db") or 0.0), 2)
+        how = f"{how}; calibrated to the MLT render ({-float(offset):+.1f} dB, trim corrected {float(cal.get('correction_db') or 0.0):+.1f} dB)"
+        v.st.metadata["dialogue_loudness"]["as_rendered_lufs"] = lufs
     if lufs is None or abs(lufs - target) <= LOUDNESS_TOLERANCE_LU:
         return []
     sev = "error" if finishing else "info"

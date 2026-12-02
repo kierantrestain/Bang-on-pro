@@ -28,17 +28,19 @@ from typing import Any
 import numpy as np
 
 from bangonpro.ai_engine.department.cache import AnalysisCache
-from bangonpro.ai_engine.department.media_visual import THUMB_W, analyse_camera
+from bangonpro.ai_engine.department.media_visual import analyse_camera
 from bangonpro.show_profiles.loader import (
     default_custom_profiles_dir,
     list_show_profiles,
     load_show_profile,
+    profile_files,
     save_custom_profile,
     user_profile_dirs,
     validate_show_profile,
 )
 
-REF_STYLE_VERSION = "1.6.0-refstyle-1"
+REF_STYLE_VERSION = "1.8.0-refstyle-5"
+PRESENTER_SKIN_SHARE = 0.015  # a frame showing a person: at least this share of skin-coloured pixels
 CACHE_NAMESPACE = "reference_style"
 
 
@@ -175,38 +177,116 @@ def _analyse_audio_ebur128(path: Path, duration: float) -> dict[str, Any]:
     }
 
 
-def _sample_overlay_and_colour_frames(path: Path, duration: float, width: int, height: int, max_frames: int = 18) -> dict[str, Any]:
-    """Sample bounded 160px-wide frames to inspect captions, graphics, transitions, zoom and colour."""
+def _grab_frames(path: Path, times: list[float], w: int, h: int, pix_fmt: str = "rgb24") -> np.ndarray:
+    """One frame at each time (fast input seeking), ``w`` x ``h``; frames that cannot be read are skipped."""
+    ch = 3 if pix_fmt == "rgb24" else 1
+    out = []
+    for t in times:
+        res = subprocess.run(["ffmpeg", "-v", "error", "-nostats", "-ss", f"{max(0.0, t):.3f}", "-i", str(path), "-an", "-frames:v", "1",
+                              "-vf", f"scale={w}:{h}:flags=area", "-f", "rawvideo", "-pix_fmt", pix_fmt, "pipe:1"],
+                             capture_output=True, timeout=60, check=False)
+        if res.returncode == 0 and len(res.stdout) >= w * h * ch:
+            out.append(np.frombuffer(res.stdout[: w * h * ch], dtype=np.uint8).reshape(h, w, ch) if ch == 3 else np.frombuffer(res.stdout[: w * h], dtype=np.uint8).reshape(h, w))
+    return np.array(out)
+
+
+def _clip_frames(path: Path, start: float, dur: float, fps: float, w: int, h: int) -> np.ndarray:
+    """Grey frames of a short stretch at ``fps``."""
+    res = subprocess.run(["ffmpeg", "-v", "error", "-nostats", "-ss", f"{max(0.0, start):.3f}", "-i", str(path), "-an", "-t", f"{dur:.3f}",
+                          "-vf", f"fps={fps},scale={w}:{h}:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "pipe:1"],
+                         capture_output=True, timeout=60, check=False)
+    n = len(res.stdout) // (w * h)
+    return np.frombuffer(res.stdout[: n * w * h], dtype=np.uint8).reshape(n, h, w).astype(np.float64) / 255.0 if n else np.zeros((0, h, w))
+
+
+def measure_cuts(path: Path, cuts: list[float], width: int, height: int, max_cuts: int = 40) -> dict[str, Any]:
+    """How the cuts are made, judged at the cuts themselves (V1.8: V1.6 compared frames tens of seconds apart).
+
+    Around each cut (0.6 s either side, 25 fps), with the picture's own motion taken away, a hard cut is one
+    frame-to-frame change carrying most of the change; a dissolve spreads it over several frames. A cut between two shots of the same set-up at a different
+    size (a frame matches the other after scaling by 1.1-1.4) is a punch-in or punch-out.
+    """
+    if not cuts:
+        return {"cuts_classified": 0, "dissolve_ratio": 0.0, "punch_in_share": 0.0}
+    w, h = 96, max(16, round(96 * height / max(1, width)) & ~1)
+    pick = [cuts[int(i)] for i in np.linspace(0, len(cuts) - 1, min(max_cuts, len(cuts))).round()]
+    hard = soft = punch = 0
+    for t in pick:
+        fr = _clip_frames(path, t - 0.6, 1.2, 25.0, w, h)
+        if len(fr) < 10:
+            continue
+        d = np.abs(np.diff(fr, axis=0)).mean(axis=(1, 2))
+        # the change beyond the picture's own motion (a quiet quarter of the window is the baseline)
+        e = np.clip(d - np.percentile(d, 25), 0.0, None)
+        if e.sum() < 0.05:
+            continue  # nothing beyond motion here: not a cut at this resolution
+        if e.max() >= 0.6 * e.sum():
+            hard += 1
+            k = int(np.argmax(e))
+            a, b = fr[max(0, k - 1)], fr[min(len(fr) - 1, k + 2)]
+            if _scaled_match(a, b):
+                punch += 1
+        elif (e >= 0.25 * e.max()).sum() >= 3:
+            soft += 1
+    n = hard + soft
+    return {"cuts_classified": n, "dissolve_ratio": round(soft / n, 3) if n else 0.0, "punch_in_share": round(punch / n, 3) if n else 0.0,
+            "hard_cuts": hard, "dissolves": soft, "punch_ins": punch}
+
+
+def _scaled_match(a: np.ndarray, b: np.ndarray) -> bool:
+    """Whether ``b`` is ``a`` seen closer or wider (a centre scale of 1.1-1.5 matches far better than as it is)."""
+    import cv2
+
+    def corr(x: np.ndarray, y: np.ndarray) -> float:
+        x, y = x - x.mean(), y - y.mean()
+        return float((x * y).sum() / (np.sqrt((x * x).sum() * (y * y).sum()) + 1e-9))
+
+    h, w = a.shape
+    base = corr(a, b)
+    best = base
+    for s in (1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.5):
+        cw, chh = int(w / s), int(h / s)
+        x0, y0 = (w - cw) // 2, (h - chh) // 2
+        for small, big in ((a, b), (b, a)):
+            crop = cv2.resize(small[y0:y0 + chh, x0:x0 + cw].astype(np.float32), (w, h))
+            best = max(best, corr(crop, big.astype(np.float32)))
+    # scaling must explain most of what differs: a jump cut (same size, already alike) or a different picture
+    # (unlike at every scale) does not qualify
+    return best >= 0.8 and (1.0 - best) <= 0.6 * (1.0 - base)
+
+
+def measure_fades(path: Path, duration: float, width: int, height: int) -> dict[str, float]:
+    """A fade from or to black in the first or last 2 s (V1.8: V1.6 compared frames ~10 s apart)."""
+    w, h = 64, max(16, round(64 * height / max(1, width)) & ~1)
+
+    def ramp(fr: np.ndarray) -> float:
+        lum = fr.mean(axis=(1, 2)) if len(fr) else np.zeros(0)
+        if len(lum) < 4 or lum[0] > 0.06:
+            return 0.0
+        top = float(lum.max())
+        if top < lum[0] + 0.08:
+            return 0.0
+        k = int(np.argmax(lum >= lum[0] + 0.8 * (top - lum[0])))
+        return round(k / 10.0, 2)
+
+    head = _clip_frames(path, 0.0, 2.0, 10.0, w, h)
+    tail = _clip_frames(path, max(0.0, duration - 2.0), 2.0, 10.0, w, h)
+    return {"fade_in_sec": ramp(head), "fade_out_sec": ramp(tail[::-1])}
+
+
+def _sample_overlay_and_colour_frames(path: Path, duration: float, width: int, height: int, max_frames: int = 48) -> dict[str, Any]:
+    """Frames spread over the whole video (160 px wide) to inspect captions, graphics and colour.
+
+    V1.8: V1.6 sampled only the first three minutes (18 frames of a 20-minute reference)."""
     sample_w = 160
-    sample_h = max(32, int(round(sample_w * height / max(1, width))) & ~1)
-    n_samples = max(4, min(max_frames, int(max(4, min(duration, 180.0) / 1.0))))
-    interval = max(0.25, min(duration, 180.0) / max(1, n_samples))
-    cmd = [
-        "ffmpeg",
-        "-v",
-        "error",
-        "-nostats",
-        "-t",
-        f"{min(duration, 180.0):.3f}",
-        "-i",
-        str(path),
-        "-an",
-        "-vf",
-        f"fps=1/{interval:.3f},scale={sample_w}:{sample_h}:flags=area",
-        "-frames:v",
-        str(n_samples),
-        "-f",
-        "rawvideo",
-        "-pix_fmt",
-        "rgb24",
-        "pipe:1",
-    ]
-    res = subprocess.run(cmd, capture_output=True, timeout=60, check=False)
-    frame_bytes = sample_w * sample_h * 3
-    if res.returncode != 0 or len(res.stdout) < frame_bytes:
+    sample_h = max(32, round(sample_w * height / max(1, width)) & ~1)
+    n_samples = max(4, min(max_frames, int(duration / 5.0)))
+    times = list(np.linspace(0.02 * duration, 0.98 * duration, n_samples))
+    interval = duration / max(1, n_samples)
+    frames = _grab_frames(path, times, sample_w, sample_h)
+    if len(frames) < 2:
         return {}
-    count = len(res.stdout) // frame_bytes
-    frames = np.frombuffer(res.stdout[: count * frame_bytes], dtype=np.uint8).reshape(count, sample_h, sample_w, 3)
+    count = len(frames)
     f01 = frames.astype(np.float64) / 255.0
 
     # 1. Colour characteristics: luma, contrast, saturation, warm/cool balance, accent colour
@@ -231,18 +311,8 @@ def _sample_overlay_and_colour_frames(path: Path, duration: float, width: int, h
         dom = uniq[int(np.argmax(counts))]
         accent_hex = f"#{int(dom[0]):02X}{int(dom[1]):02X}{int(dom[2]):02X}"
 
-    # 2. Opening & closing fade detection
-    frame_lumas = luma.mean(axis=(1, 2))
-    fade_in_sec = 0.0
-    if len(frame_lumas) >= 3 and frame_lumas[0] < 0.12 and frame_lumas[1] > frame_lumas[0] + 0.08:
-        fade_in_sec = round(min(1.5, interval), 2)
-    fade_out_sec = 0.0
-    if len(frame_lumas) >= 3 and frame_lumas[-1] < 0.12 and frame_lumas[-2] > frame_lumas[-1] + 0.08:
-        fade_out_sec = round(min(1.5, interval), 2)
-
     # 3. Caption band detection (high horizontal edge density + bright/high-contrast glyphs in bottom-center or center band)
     gx = np.abs(np.diff(luma, axis=2))
-    gy = np.abs(np.diff(luma, axis=1))
     bot_slice = slice(int(sample_h * 0.72), int(sample_h * 0.94))
     mid_slice = slice(int(sample_h * 0.42), int(sample_h * 0.65))
     top_slice = slice(int(sample_h * 0.04), int(sample_h * 0.20))
@@ -250,13 +320,37 @@ def _sample_overlay_and_colour_frames(path: Path, duration: float, width: int, h
     left_slice = slice(int(sample_w * 0.04), int(sample_w * 0.46))
     right_slice = slice(int(sample_w * 0.54), int(sample_w * 0.96))
 
-    bot_text_energy = float(np.mean(gx[:, bot_slice, cx_slice] > 0.16))
-    mid_text_energy = float(np.mean(gx[:, mid_slice, cx_slice] > 0.16))
+    # V1.8: captions are judged on frames that show the presenter. Text on a full-screen graphic (a card, a
+    # list) is graphics, not captions (V1.6 read a reference's cards as centred captions).
+    from bangonpro.ai_engine.department.media_visual import skin_mask_ycbcr
+
+    skin_share = np.array([float(skin_mask_ycbcr(f).mean()) for f in f01])
+    presenter = skin_share >= PRESENTER_SKIN_SHARE
+    on_presenter = presenter if presenter.any() else np.ones(len(f01), dtype=bool)
+    bot_text_energy = float(np.mean(gx[on_presenter][:, bot_slice, cx_slice] > 0.16))
+    mid_text_energy = float(np.mean(gx[on_presenter][:, mid_slice, cx_slice] > 0.16))
+    # full-screen graphics: frames with no presenter that carry text or vivid graphics
+    card_text = (gx > 0.16).mean(axis=(1, 2))
+    fullscreen_cards = (~presenter) & (card_text > 0.01)
     bot_left_overlay = float(np.mean((sat[:, bot_slice, left_slice] > 0.38) | (gx[:, bot_slice, left_slice] > 0.18)))
     bot_right_overlay = float(np.mean((sat[:, bot_slice, right_slice] > 0.38) | (gx[:, bot_slice, right_slice] > 0.18)))
     top_left_overlay = float(np.mean((sat[:, top_slice, left_slice] > 0.38) | (gx[:, top_slice, left_slice] > 0.18)))
     top_right_overlay = float(np.mean((sat[:, top_slice, right_slice] > 0.38) | (gx[:, top_slice, right_slice] > 0.18)))
 
+    # V1.8: the camera's own look, from frames that show the presenter: the grade aims at this. The overall look
+    # (cards included) is what a viewer sees; grading the camera towards it doubled the cards' colour.
+    cam = f01[presenter] if int(presenter.sum()) >= 3 else f01
+    cam_luma = 0.2126 * cam[..., 0] + 0.7152 * cam[..., 1] + 0.0722 * cam[..., 2]
+    cam_rgb = cam.mean(axis=(0, 1, 2))
+    cam_sat = np.where(cam.max(axis=-1) > 1e-4, (cam.max(axis=-1) - cam.min(axis=-1)) / np.maximum(cam.max(axis=-1), 1e-4), 0.0)
+    camera_look = {
+        "frames": int(len(cam)),
+        "median_luma": round(float(np.median(cam_luma.mean(axis=(1, 2)))), 4),
+        "contrast_span": round(float(np.median(np.percentile(cam_luma, 95, axis=(1, 2)) - np.percentile(cam_luma, 5, axis=(1, 2)))), 4),
+        "mean_saturation": round(float(np.mean(cam_sat)), 4),
+        "warmth_rb": round(float((cam_rgb[0] - cam_rgb[2]) / max(0.05, float(cam_rgb.mean()))), 4),
+        "mean_rgb": [round(float(x), 4) for x in cam_rgb],
+    }
     caption_detected = (bot_text_energy > 0.035) or (mid_text_energy > 0.055)
     caption_position = "center" if (mid_text_energy > bot_text_energy * 1.35 and mid_text_energy > 0.05) else "bottom_center"
 
@@ -274,20 +368,7 @@ def _sample_overlay_and_colour_frames(path: Path, duration: float, width: int, h
     lt_per_frame = (gx[:, bot_slice, left_slice] > 0.16).mean(axis=(1, 2))
     graphics_changes = int(np.sum(np.abs(np.diff(lt_per_frame)) > 0.03)) if len(lt_per_frame) > 1 else 0
 
-    # 4. Dissolve / soft transition ratio vs hard cuts from inter-frame luma ramps
-    diffs = np.mean(np.abs(np.diff(f01, axis=0)), axis=(1, 2, 3))
-    hard_jumps = int(np.sum(diffs > 0.22))
-    soft_ramps = int(np.sum((diffs > 0.07) & (diffs <= 0.22)))
-    dissolve_ratio = round(soft_ramps / max(1, hard_jumps + soft_ramps), 3)
-
-    # 5. Zoom / punch-in / camera movement proxy: radial edge-gradient scale shifts between consecutive frames
-    edge_mag = np.sqrt(gx[:, :-1, :] ** 2 + gy[:, :, :-1] ** 2)
-    cy, cx = edge_mag.shape[1] // 2, edge_mag.shape[2] // 2
-    center_energy = edge_mag[:, cy // 2 : cy + cy // 2, cx // 2 : cx + cx // 2].mean(axis=(1, 2))
-    outer_energy = edge_mag.mean(axis=(1, 2))
-    center_ratio = center_energy / np.maximum(outer_energy, 1e-4)
-    zoom_changes = int(np.sum(np.abs(np.diff(center_ratio)) > 0.14)) if len(center_ratio) > 1 else 0
-
+    del interval
     return {
         "median_luma": round(median_luma, 4),
         "contrast_span": round(contrast_span, 4),
@@ -295,16 +376,15 @@ def _sample_overlay_and_colour_frames(path: Path, duration: float, width: int, h
         "warmth_rb": round(warmth, 4),
         "mean_rgb": [round(float(x), 4) for x in mean_rgb],
         "accent_hex": accent_hex,
-        "fade_in_sec": fade_in_sec,
-        "fade_out_sec": fade_out_sec,
         "caption_detected": caption_detected,
         "caption_position": caption_position,
         "bot_text_energy": round(bot_text_energy, 4),
         "graphics_detected": graphics_detected,
         "graphics_zone": best_zone,
         "graphics_changes": graphics_changes,
-        "dissolve_ratio": dissolve_ratio,
-        "zoom_changes": zoom_changes,
+        "fullscreen_graphics_share": round(float(fullscreen_cards.mean()), 3),
+        "camera_look": camera_look,
+        "presenter_share": round(float(presenter.mean()), 3),
         "frames_sampled": count,
     }
 
@@ -359,6 +439,9 @@ def analyse_reference_video(
         "measured": False,
     }
     overlay = _sample_overlay_and_colour_frames(path, duration, probe["width"], probe["height"])
+    overlay.update(measure_fades(path, duration, probe["width"], probe["height"]))
+    cut_style = measure_cuts(path, cuts, probe["width"], probe["height"])
+    overlay["dissolve_ratio"] = cut_style["dissolve_ratio"]
 
     # Framing, zoom and B-roll pattern observations from visual samples
     samples = visual.get("samples") or {}
@@ -431,8 +514,9 @@ def analyse_reference_video(
         "camera_framing": {
             "mean_motion_energy": round(mean_motion, 4),
             "framing_area_std": round(area_std, 4),
-            "zoom_punch_events": int(overlay.get("zoom_changes", 0)),
-            "dynamic_zoom_style": bool(area_std > 0.04 or int(overlay.get("zoom_changes", 0)) >= 3),
+            "zoom_punch_events": int(cut_style.get("punch_ins", 0)),
+            "punch_in_share": float(cut_style.get("punch_in_share", 0.0)),
+            "dynamic_zoom_style": bool(float(cut_style.get("punch_in_share", 0.0)) >= 0.15),
         },
         "captions": {
             "detected": bool(overlay.get("caption_detected", False)),
@@ -444,6 +528,7 @@ def analyse_reference_video(
             "preferred_position": str(overlay.get("graphics_zone", "bottom_left")),
             "accent_hex": str(overlay.get("accent_hex", "#FF5A1F")),
             "overlay_transitions": int(overlay.get("graphics_changes", 0)),
+            "fullscreen_share": float(overlay.get("fullscreen_graphics_share", 0.0)),
         },
         "colour": {
             "median_luma": float(overlay.get("median_luma", 0.45)),
@@ -452,6 +537,7 @@ def analyse_reference_video(
             "warmth_rb": warmth,
             "mean_rgb": overlay.get("mean_rgb", [0.45, 0.45, 0.45]),
             "treatment": colour_treatment,
+            "camera_look": overlay.get("camera_look") or {},
         },
         "audio": audio,
         "broll": {
@@ -462,6 +548,15 @@ def analyse_reference_video(
     }
     cache.put(CACHE_NAMESPACE, REF_STYLE_VERSION, content_hash, result)
     return result
+
+
+def _median_look(looks: list[dict[str, Any]]) -> dict[str, Any]:
+    looks = [lk for lk in looks if lk]
+    if not looks:
+        return {}
+    out: dict[str, Any] = {k: round(float(np.median([float(lk[k]) for lk in looks])), 4) for k in ("median_luma", "contrast_span", "mean_saturation", "warmth_rb")}
+    out["mean_rgb"] = [round(float(np.median([float(lk["mean_rgb"][i]) for lk in looks])), 4) for i in range(3)]
+    return out
 
 
 def _aggregate_observations(items: list[dict[str, Any]]) -> dict[str, Any]:
@@ -559,6 +654,7 @@ def _aggregate_observations(items: list[dict[str, Any]]) -> dict[str, Any]:
             "detected": gfx_detected,
             "preferred_position": gfx_pos,
             "accent_hex": accent_hex,
+            "fullscreen_share": round(med([float(x["graphics"].get("fullscreen_share", 0.0)) for x in items], 0.0), 3),
         },
         "colour": {
             "median_luma": median_luma,
@@ -567,6 +663,7 @@ def _aggregate_observations(items: list[dict[str, Any]]) -> dict[str, Any]:
             "warmth_rb": warmth_rb,
             "mean_rgb": mean_rgb,
             "treatment": treatment,
+            "camera_look": _median_look([x["colour"].get("camera_look") or {} for x in items]),
         },
         "audio": {
             "integrated_lufs": lufs,
@@ -719,13 +816,15 @@ def style_to_show_profile(
         prof["delivery_spec"]["true_peak_dbtp"] = float(audio["true_peak_dbtp"])
 
     # 4. Colour characteristics (actually applied by Colourist when match_reference_look=True)
-    mean_rgb = [max(0.05, float(x)) for x in colour["mean_rgb"]]
+    # V1.8: the grade aims at the camera's own look (frames that show the presenter), not the overall average
+    look = colour.get("camera_look") or colour
+    mean_rgb = [max(0.05, float(x)) for x in look["mean_rgb"]]
     rgb_avg = sum(mean_rgb) / 3.0
     # Subtle, safe channel tint derived from reference's measured colour balance (clamped to +/- 12%)
     tint_rgb = [round(min(1.12, max(0.88, c / max(0.05, rgb_avg))), 4) for c in mean_rgb]
-    target_luma = round(min(0.75, max(0.22, float(colour["median_luma"]))), 3)
-    contrast_boost = round(min(1.22, max(0.88, 0.85 + float(colour["contrast_span"]) * 0.45)), 3)
-    sat_scale = round(min(1.25, max(0.80, 0.82 + float(colour["mean_saturation"]) * 0.75)), 3)
+    target_luma = round(min(0.75, max(0.22, float(look["median_luma"]))), 3)
+    contrast_boost = round(min(1.22, max(0.88, 0.85 + float(look["contrast_span"]) * 0.45)), 3)
+    sat_scale = round(min(1.25, max(0.80, 0.82 + float(look["mean_saturation"]) * 0.75)), 3)
 
     cr = prof.setdefault("colour_rules", {})
     cr.update(
@@ -754,6 +853,10 @@ def style_to_show_profile(
             "brand_accent_hex": accent,
             "lower_third_duration_sec": 3.5 if pacing["pacing_tier"] == "fast" else (5.5 if pacing["pacing_tier"] == "measured" else 4.2),
             "enable_title_card": bool(not opening["hook_opening"] or graphics["detected"]),
+            # V1.8: share of the programme the reference spends on full-screen graphics (cards, lists), and cards as long
+            # as its typical shot (3.5 s cards cut twice as often as a reference whose shots run ~8 s)
+            "fullscreen_card_share": float(graphics.get("fullscreen_share", 0.0)),
+            "fullscreen_card_sec": round(min(6.0, max(3.0, float(pacing["median_shot_sec"]) * 0.8)), 2),
             "animation_style": "slide_left" if pacing["pacing_tier"] == "fast" else "fade_pop",
         }
     )
@@ -869,7 +972,7 @@ def list_reference_styles(custom_dir: str | Path | None = None) -> list[dict[str
     if not folder.is_dir():
         return []
     out: list[dict[str, Any]] = []
-    for f in sorted(folder.glob("*.json")):
+    for f in profile_files(folder):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
         except Exception:
@@ -902,7 +1005,7 @@ def delete_reference_style(profile_id: str, custom_dir: str | Path | None = None
         if cand.is_file():
             cand.unlink()
             return True
-    for f in folder.glob("*.json"):
+    for f in profile_files(folder):
         try:
             data = json.loads(f.read_text(encoding="utf-8"))
             if str(data.get("profile_id")) == profile_id:
