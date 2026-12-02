@@ -30,6 +30,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from bangonpro.ai_engine.commands import TimelineCommandBuilder
 from bangonpro.ai_engine.mcp.live import LiveClient, LiveError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -40,7 +41,7 @@ def _wait_for_socket(candidates: list[Path], timeout_sec: float = 90.0) -> LiveC
     while time.monotonic() < deadline:
         for sock in candidates:
             if sock.exists():
-                client = LiveClient(socket_path=sock, timeout=30.0)
+                client = LiveClient(socket_path=sock, timeout=60.0)
                 st = client.status()
                 if st.get("running"):
                     return client
@@ -48,14 +49,29 @@ def _wait_for_socket(candidates: list[Path], timeout_sec: float = 90.0) -> LiveC
     raise RuntimeError(f"Bang On Pro timeline socket did not become ready at {[str(c) for c in candidates]}")
 
 
-def _wait_for_media(client: LiveClient, timeout_sec: float = 60.0) -> dict:
+def _find_source_media(state: dict, source_name: str) -> dict | None:
+    for item in state.get("media") or []:
+        sp = str(item.get("source_path") or "")
+        nm = str(item.get("name") or "")
+        dur = int(item.get("duration_frames") or 0)
+        if dur > 0 and (source_name in sp or source_name in nm):
+            return item
+    return None
+
+
+def _wait_for_media(client: LiveClient, source_name: str, timeout_sec: float = 60.0) -> tuple[dict, dict]:
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         st = client.state()
-        if st.get("media"):
-            return st
+        match = _find_source_media(st, source_name)
+        if match is not None:
+            # Give Kdenlive's clip-load & thumbnail tasks time to settle before live timeline edits.
+            time.sleep(3.5)
+            st = client.state()
+            match = _find_source_media(st, source_name) or match
+            return st, match
         time.sleep(0.5)
-    raise RuntimeError("Imported media never appeared in live timeline state")
+    raise RuntimeError(f"Imported media '{source_name}' never finished loading in live timeline state")
 
 
 def _state_signature(state: dict) -> dict:
@@ -126,47 +142,53 @@ def main(argv: list[str] | None = None) -> int:
     details: dict = {}
     try:
         client = _wait_for_socket(sock_candidates, timeout_sec=min(90.0, float(a.timeout_sec)))
-        init_state = _wait_for_media(client, timeout_sec=60.0)
-        media_ref = init_state["media"][0].get("media_ref") or init_state["media"][0].get("id")
-        seq_id = (init_state.get("sequences") or [{}])[0].get("sequence_id") or "seq-main"
+        init_state, media_item = _wait_for_media(client, source.name, timeout_sec=60.0)
+        media_ref = media_item.get("media_ref") or media_item.get("id")
+        proj_id = init_state.get("project_id") or "live"
+        seq_id = init_state.get("sequence_id") or (init_state.get("sequences") or [{}])[0].get("sequence_id") or "seq-main"
         video_tracks = [t for t in init_state.get("tracks", []) if t.get("kind") == "video"]
         v1_id = video_tracks[0]["track_id"] if video_tracks else "V1"
 
         # 1. Commit a valid baseline batch so timeline, revision, and undo stack are non-empty.
         rev0 = int(init_state["revision"])
-        baseline_batch = {
-            "api_version": "1.0",
-            "request_id": "t4-baseline",
-            "project_id": "live",
-            "sequence_id": seq_id,
-            "expected_revision": rev0,
-            "agent_id": "t4_harness",
-            "agent_role": "rough_cut",
-            "transaction_label": "T4 Baseline Edit",
-            "requires_approval": False,
-            "dry_run": False,
-            "operations": [
-                {
-                    "op_id": "t4-base-place",
-                    "type": "place_clip",
-                    "track_id": v1_id,
-                    "media_ref": media_ref,
-                    "clip_id": "clip-t4-baseline",
-                    "frame_range": {"in_frame": 0, "out_frame": 120, "timeline_start": 0, "fps_num": 60000, "fps_den": 1001},
-                    "confidence": 1.0,
-                    "rationale": "T4 baseline clip",
-                },
-                {
-                    "op_id": "t4-base-marker",
-                    "type": "add_marker",
-                    "frame_range": {"timeline_start": 60, "fps_num": 60000, "fps_den": 1001},
-                    "params": {"label": "T4 Baseline Marker", "category": "t4"},
-                    "confidence": 1.0,
-                    "rationale": "T4 baseline marker",
-                },
-            ],
-        }
+        base_builder = TimelineCommandBuilder(
+            project_id=proj_id,
+            sequence_id=seq_id,
+            expected_revision=rev0,
+            agent_id="t4_harness",
+            agent_role="rough_cut_editor",
+            transaction_label="T4 Baseline Edit",
+            requires_approval=False,
+            dry_run=False,
+            fps_num=60000,
+            fps_den=1001,
+            request_id="t4-baseline",
+        )
+        base_builder.add_operation(
+            "place_clip",
+            op_id="t4-base-place",
+            track_id=v1_id,
+            media_ref=media_ref,
+            clip_id="clip-t4-baseline",
+            in_frame=0,
+            out_frame=120,
+            timeline_start=0,
+            params={"stream": "video"},
+            confidence=1.0,
+            rationale="T4 baseline clip",
+        )
+        base_builder.add_operation(
+            "add_marker",
+            op_id="t4-base-marker",
+            timeline_start=60,
+            params={"label": "T4 Baseline Marker", "category": "t4"},
+            confidence=1.0,
+            rationale="T4 baseline marker",
+        )
+        baseline_batch = base_builder.build()
+        print("[T4] Sending baseline_batch...", flush=True)
         base_resp = client.execute(baseline_batch)
+        print(f"[T4] baseline_batch -> {base_resp.get('status')}", flush=True)
         state_before = client.state()
         sig_before = _state_signature(state_before)
         rev_before = int(state_before["revision"])
@@ -179,63 +201,70 @@ def main(argv: list[str] | None = None) -> int:
         })
 
         # 2. Send a multi-step batch forced to fail halfway through after mutating tracks, clips, and markers.
-        failing_batch = {
-            "api_version": "1.0",
-            "request_id": "t4-forced-mid-batch-failure",
-            "project_id": "live",
-            "sequence_id": seq_id,
-            "expected_revision": rev_before,
-            "agent_id": "t4_harness",
-            "agent_role": "rough_cut",
-            "transaction_label": "T4 Forced Failure Batch",
-            "requires_approval": False,
-            "dry_run": False,
-            "operations": [
-                {
-                    "op_id": "t4-fail-1-track",
-                    "type": "create_track",
-                    "track_id": "V_t4_temp",
-                    "params": {"kind": "video", "name": "T4 Temp Track"},
-                    "confidence": 1.0,
-                    "rationale": "Should be rolled back",
-                },
-                {
-                    "op_id": "t4-fail-2-clip",
-                    "type": "place_clip",
-                    "track_id": "V_t4_temp",
-                    "media_ref": media_ref,
-                    "clip_id": "clip-t4-temp",
-                    "frame_range": {"in_frame": 120, "out_frame": 240, "timeline_start": 0, "fps_num": 60000, "fps_den": 1001},
-                    "confidence": 1.0,
-                    "rationale": "Should be rolled back",
-                },
-                {
-                    "op_id": "t4-fail-3-marker",
-                    "type": "add_marker",
-                    "frame_range": {"timeline_start": 90, "fps_num": 60000, "fps_den": 1001},
-                    "params": {"label": "T4 Temp Marker", "category": "t4"},
-                    "confidence": 1.0,
-                    "rationale": "Should be rolled back",
-                },
-                {
-                    "op_id": "t4-fail-4-boom",
-                    "type": "trim_clip",
-                    "clip_id": "clip-does-not-exist-t4",
-                    "frame_range": {"in_frame": 10, "out_frame": 50, "timeline_start": 0, "fps_num": 60000, "fps_den": 1001},
-                    "confidence": 1.0,
-                    "rationale": "Intentional mid-batch failure",
-                },
-                {
-                    "op_id": "t4-fail-5-unreached",
-                    "type": "add_marker",
-                    "frame_range": {"timeline_start": 120, "fps_num": 60000, "fps_den": 1001},
-                    "params": {"label": "T4 Unreached", "category": "t4"},
-                    "confidence": 1.0,
-                    "rationale": "Must not execute after failure",
-                },
-            ],
-        }
+        fail_builder = TimelineCommandBuilder(
+            project_id=proj_id,
+            sequence_id=seq_id,
+            expected_revision=rev_before,
+            agent_id="t4_harness",
+            agent_role="rough_cut_editor",
+            transaction_label="T4 Forced Failure Batch",
+            requires_approval=False,
+            dry_run=False,
+            fps_num=60000,
+            fps_den=1001,
+            request_id="t4-forced-mid-batch-failure",
+        )
+        fail_builder.add_operation(
+            "create_track",
+            op_id="t4-fail-1-track",
+            track_id="V_t4_temp",
+            params={"kind": "video", "name": "T4 Temp Track"},
+            confidence=1.0,
+            rationale="Should be rolled back",
+        )
+        fail_builder.add_operation(
+            "place_clip",
+            op_id="t4-fail-2-clip",
+            track_id="V_t4_temp",
+            media_ref=media_ref,
+            clip_id="clip-t4-temp",
+            in_frame=120,
+            out_frame=240,
+            timeline_start=300,
+            params={"stream": "video"},
+            confidence=1.0,
+            rationale="Should be rolled back",
+        )
+        fail_builder.add_operation(
+            "add_marker",
+            op_id="t4-fail-3-marker",
+            timeline_start=90,
+            params={"label": "T4 Temp Marker", "category": "t4"},
+            confidence=1.0,
+            rationale="Should be rolled back",
+        )
+        fail_builder.add_operation(
+            "trim_clip",
+            op_id="t4-fail-4-boom",
+            clip_id="clip-does-not-exist-t4",
+            in_frame=10,
+            out_frame=50,
+            timeline_start=0,
+            confidence=1.0,
+            rationale="Intentional mid-batch failure",
+        )
+        fail_builder.add_operation(
+            "add_marker",
+            op_id="t4-fail-5-unreached",
+            timeline_start=120,
+            params={"label": "T4 Unreached", "category": "t4"},
+            confidence=1.0,
+            rationale="Must not execute after failure",
+        )
+        failing_batch = fail_builder.build()
+        print("[T4] Sending failing_batch...", flush=True)
         fail_resp = client.execute(failing_batch)
+        print(f"[T4] failing_batch -> {fail_resp.get('status')} ({len(fail_resp.get('results') or [])} results)", flush=True)
         state_after_fail = client.state()
         sig_after_fail = _state_signature(state_after_fail)
 

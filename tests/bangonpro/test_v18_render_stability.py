@@ -112,10 +112,11 @@ def test_t6_live_view_verifier_checks_pause_playhead_and_single_step_undo():
         def __init__(self) -> None:
             self.rev = 10
             self.playhead = 0
-            self.active = False
+            self.running = False
             self.paused = False
             self.step = 0
             self.total = 0
+            self.undo_depth = 0
 
         def seek_playhead(self, frame: int) -> dict:
             self.playhead = frame
@@ -125,10 +126,10 @@ def test_t6_live_view_verifier_checks_pause_playhead_and_single_step_undo():
             return self.playhead
 
         def state(self) -> dict:
-            return {"revision": self.rev}
+            return {"revision": self.rev, "project_id": "proj-uuid", "sequence_id": "seq_main"}
 
         def live_execute(self, batch: dict, *, step_delay_ms: int = 300) -> dict:
-            self.active = True
+            self.running = True
             self.paused = False
             self.step = 1
             self.total = len(batch.get("operations", []))
@@ -140,24 +141,32 @@ def test_t6_live_view_verifier_checks_pause_playhead_and_single_step_undo():
 
         def live_resume(self) -> dict:
             self.paused = False
-            self.active = False
+            self.running = False
             self.step = self.total
             self.playhead = 240
             self.rev += self.total
+            self.undo_depth += self.total
             return {"status": "ok"}
 
         def live_stop(self) -> dict:
-            self.active = False
+            self.running = False
             return {"status": "ok"}
 
         def live_status(self) -> dict:
             return {
                 "status": "ok",
-                "live": {"active": self.active, "paused": self.paused, "current_step": self.step, "total_steps": self.total},
+                "live": {
+                    "running": self.running,
+                    "paused": self.paused,
+                    "completed_steps": self.step,
+                    "total_steps": self.total,
+                    "undo_depth": self.undo_depth,
+                },
             }
 
         def undo(self, *, actor: str = "test") -> dict:
-            self.rev -= 1
+            self.rev += 1
+            self.undo_depth = max(0, self.undo_depth - 1)
             return {"status": "ok", "current_revision": self.rev}
 
     res = verify_live_view(FakeLiveClient())

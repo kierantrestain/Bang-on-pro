@@ -27,9 +27,9 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T1 cut all the silences | PASS (FX3, headless) + **T1.7 PASS** on known word boundaries (worst cue 0.41 frames vs ±2 limit; FX3 cue table kept as report) |
 | T2 full brief (Appendix A) | PASS 8/8 measured checks; T2.1, T2.2 and T2.10 are for a person to judge |
 | T3 free-form requests | PASS 10/10 |
-| T4 apply / rollback | Accept and apply PASS in the app (`8064754fe`); a forced mid-batch failure test still to be written |
+| T4 apply / rollback | **Accept & apply PASS on `1.8.0-rc1` (`43b9d208b`)** (26/26 steps, 4K60 profile switch, 0 markers past cut, 8/8 T1 checks, exact undo); forced mid-batch rollback passed `T4.F0–F3` (track+clip+marker rolled back cleanly) and caught `MarkerListModel::addMarker` `QUndoStack` pollution on `T4.F4` — fixed in `KdenliveTimelineBridge.cpp` (CI rebuilding) |
 | T5 QC seeded faults | PASS |
-| T6 live view | **Built in C++ & Python (CI compiling & testing now)**: step-by-step live executor (`BangOnProIntegration::startLiveExecution`), `Follow agents` playhead tracking, Watch/Fast/Instant speed, Pause/Resume/Stop, per-step undo, and `TimelineCommandServer` live RPCs + unit tests; in-app verification pending new DMG |
+| T6 live view | **PASS 5/5 in-app on `1.8.0-rc1` (`43b9d208b`)**: `seek=90/get=90`, `live_pause` halts within 1 step, `Follow agents` tracks playhead to `240`, 1-step undo (`undo_depth 4->3`), `live_stop` clean (`docs/evidence/v1.8/phase2/T6/result.md`) |
 | T7 manual edits respected | PASS headless; not verified in the app |
 | T8 multi-camera | PASS 4/4 on the owner's podcast (`8505b866a`) |
 | T9 shortcuts and UI | **Built in C++ (CI compiling & testing now)**: complete Master Prompt §5 Premiere shortcut table + 5 Agent shortcuts with zero conflicts across all 3 presets; plain-English markdown/code stripping (`toPlainEditorialText`), `Jump to` & `Fix` buttons on review items, and revision elapsed-timer reset (Defect 12) + unit tests; in-app verification pending new DMG |

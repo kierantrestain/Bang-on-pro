@@ -1,0 +1,124 @@
+{
+  "title": "T4 \u2014 Forced mid-batch failure rollback (in-app)",
+  "commit": "ae89e8494",
+  "app": "Bang On Pro.app",
+  "source": "FX3_20261107_7580.MP4",
+  "passed": false,
+  "checks": [
+    {
+      "id": "T4.F0",
+      "name": "Baseline batch commits cleanly on live timeline",
+      "passed": true,
+      "value": "status=ok, rev=0->1, clips=1",
+      "limit": "status=ok, rev+1, >=1 clip"
+    },
+    {
+      "id": "T4.F1",
+      "name": "Mid-batch failure rolls back cleanly without rollback error",
+      "passed": true,
+      "value": "status=rolled_back, results=4, earlier_rolled_back=True",
+      "limit": "status=rolled_back, 3 earlier ops rolled back, 5th op unreached"
+    },
+    {
+      "id": "T4.F2",
+      "name": "Revision counter is unchanged after failed batch",
+      "passed": true,
+      "value": "resp_rev=1, live_rev=1",
+      "limit": "1"
+    },
+    {
+      "id": "T4.F3",
+      "name": "Live timeline state (sequences, tracks, clips) is identical after rollback",
+      "passed": true,
+      "value": "tracks 4->4, clips 1->1, identical=True",
+      "limit": "exact match with pre-failure state"
+    },
+    {
+      "id": "T4.F4",
+      "name": "One undo reverts the baseline batch cleanly (undo stack unpolluted)",
+      "passed": false,
+      "value": "undo_status=ok, clips=1 (initial 0)",
+      "limit": "undo ok and clips restored to initial count"
+    }
+  ],
+  "details": {
+    "baseline_response": {
+      "api_version": "1.0",
+      "current_revision": 1,
+      "previous_revision": 0,
+      "request_id": "t4-baseline",
+      "results": [
+        {
+          "applied": true,
+          "created_id": "5",
+          "message": "Inserted clip 5 on track 3 at frame 0",
+          "op_id": "t4-base-place"
+        },
+        {
+          "applied": true,
+          "created_id": "6",
+          "message": "Added timeline guide marker at frame 25",
+          "op_id": "t4-base-marker"
+        }
+      ],
+      "status": "ok"
+    },
+    "failed_batch_response": {
+      "api_version": "1.0",
+      "current_revision": 1,
+      "error_message": "Operation 't4-fail-4-boom' (trim_clip) failed: Unknown Kdenlive clip_id 'clip-does-not-exist-t4'",
+      "previous_revision": 1,
+      "request_id": "t4-forced-mid-batch-failure",
+      "results": [
+        {
+          "applied": false,
+          "created_id": "7",
+          "message": "Inserted Kdenlive video track id 7",
+          "metadata": {
+            "rolled_back": true
+          },
+          "op_id": "t4-fail-1-track"
+        },
+        {
+          "applied": false,
+          "created_id": "8",
+          "message": "Inserted clip 8 on track 7 at frame 125",
+          "metadata": {
+            "rolled_back": true
+          },
+          "op_id": "t4-fail-2-clip"
+        },
+        {
+          "applied": false,
+          "created_id": "9",
+          "message": "Added timeline guide marker at frame 38",
+          "metadata": {
+            "rolled_back": true
+          },
+          "op_id": "t4-fail-3-marker"
+        },
+        {
+          "applied": false,
+          "message": "Unknown Kdenlive clip_id 'clip-does-not-exist-t4'",
+          "op_id": "t4-fail-4-boom"
+        }
+      ],
+      "status": "rolled_back"
+    },
+    "undo_response": {
+      "api_version": "1.0",
+      "current_revision": 2,
+      "previous_revision": 1,
+      "request_id": "undo-rev-1",
+      "results": [
+        {
+          "applied": true,
+          "created_id": "t4-baseline",
+          "message": "Undid transaction 'T4 Baseline Edit' (t4-baseline)",
+          "op_id": "undo"
+        }
+      ],
+      "status": "ok"
+    }
+  }
+}

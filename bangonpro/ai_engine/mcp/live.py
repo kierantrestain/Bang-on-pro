@@ -96,8 +96,10 @@ class LiveClient:
         """The live timeline as tracks and clips (frame ranges as the native engine reports them)."""
         r = self.call("get_state")
         st = r.get("state") or {}
-        return {"revision": r.get("revision"), "backend": r.get("backend"), "can_undo": r.get("can_undo"), "can_redo": r.get("can_redo"),
-                "tracks": st.get("tracks", []), "clips": st.get("clips", []), "sequences": st.get("sequences", []), "media": st.get("media", [])}
+        return {"revision": r.get("revision"), "project_id": r.get("project_id") or "", "sequence_id": r.get("sequence_id") or "",
+                "backend": r.get("backend"), "can_undo": r.get("can_undo"), "can_redo": r.get("can_redo"),
+                "tracks": st.get("tracks", []), "clips": st.get("clips", []), "sequences": st.get("sequences", []),
+                "media": st.get("media") or st.get("media_bin") or []}
 
     def execute(self, batch: dict[str, Any]) -> dict[str, Any]:
         from bangonpro.ai_engine.commands import validate_timeline_command_batch

@@ -2043,31 +2043,15 @@ TimelineOperationResult KdenliveTimelineBridge::handleAddMarker(const std::share
     const QString label = firstNonEmptyString(op.params, {QStringLiteral("label"), QStringLiteral("comment"), QStringLiteral("name")});
     const int category = op.params.value(QStringLiteral("category_index")).toInt(-1);
     const GenTime pos(frame, fps);
-    // A marker already on this frame is edited in place by addMarker; undo must put it back, not delete it
-    // (a proposal often marks a section start and a review flag on the same frame).
-    bool existed = false;
-    const CommentedTime previous = guides->hasMarker(pos) ? guides->getMarker(pos, &existed) : CommentedTime();
-
-    if (!guides->addMarker(pos, label, category)) {
+    // V1.8 T4 fix: use MarkerListModel's 5-arg transactional overload so add_marker composes
+    // cleanly into m_txUndo/m_txRedo instead of calling PUSH_UNDO() directly onto Kdenlive's
+    // QUndoStack (which otherwise polluted the undo stack during both commits and rollbacks).
+    Fun localUndo = []() { return true; };
+    Fun localRedo = []() { return true; };
+    if (!guides->addMarker(pos, label, category, localUndo, localRedo)) {
         res.message = QStringLiteral("MarkerListModel::addMarker failed at frame %1").arg(frame);
         return res;
     }
-
-    std::weak_ptr<MarkerListModel> weakGuides = guides;
-    const QString previousLabel = previous.comment();
-    const int previousCategory = previous.markerType();
-    Fun localUndo = [weakGuides, pos, existed, previousLabel, previousCategory]() {
-        if (auto locked = weakGuides.lock()) {
-            return existed ? locked->addMarker(pos, previousLabel, previousCategory) : locked->removeMarker(pos);
-        }
-        return false;
-    };
-    Fun localRedo = [weakGuides, pos, label, category]() {
-        if (auto locked = weakGuides.lock()) {
-            return locked->addMarker(pos, label, category);
-        }
-        return false;
-    };
     composeUndoRedo(std::move(localUndo), std::move(localRedo));
 
     res.applied = true;

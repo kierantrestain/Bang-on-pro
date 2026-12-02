@@ -1,0 +1,149 @@
+{
+  "app": "Bang On Pro.app",
+  "source": "FX3_20261107_7580.MP4",
+  "brief": "cut all the silences",
+  "app_exit": 0,
+  "elapsed_sec": 299.6,
+  "runner_ok": true,
+  "runner_why": "script complete",
+  "apply": {
+    "status": "ok",
+    "error": "",
+    "revision": [
+      0,
+      1
+    ],
+    "steps_applied": 26,
+    "steps": 26,
+    "failed_steps": [],
+    "adopted_current_sequence": true
+  },
+  "projects": {
+    "start": {
+      "profile": "1920x1080 @ 25/1",
+      "sequences": [
+        {
+          "name": "Sequence 1",
+          "tracks": 4,
+          "clips": 0
+        }
+      ]
+    },
+    "applied": {
+      "profile": "3840x2160 @ 60000/1001",
+      "sequences": [
+        {
+          "name": "Sequence 1",
+          "tracks": 4,
+          "clips": 18
+        }
+      ]
+    },
+    "undone": {
+      "profile": "3840x2160 @ 60000/1001",
+      "sequences": [
+        {
+          "name": "Sequence 1",
+          "tracks": 4,
+          "clips": 0
+        }
+      ]
+    }
+  },
+  "markers": {
+    "count": 2,
+    "cut_frames": 3953,
+    "outside_cut": 0,
+    "outside_samples": []
+  },
+  "t1": {
+    "summary": {
+      "passed": true,
+      "applicable": 8,
+      "failed": []
+    },
+    "checks": [
+      {
+        "id": "T1.1",
+        "name": "Sequence matches the source's resolution and exact frame rate",
+        "passed": true,
+        "value": "3840x2160 @ 60000/1001",
+        "threshold": "3840x2160 @ 60000/1001",
+        "detail": ""
+      },
+      {
+        "id": "T1.2",
+        "name": "First clip starts within 0.15 s of the first spoken word",
+        "passed": true,
+        "value": 0.115,
+        "threshold": "0..0.15",
+        "detail": "first word 'YouTube' starts 0.115s into the edit"
+      },
+      {
+        "id": "T1.3",
+        "name": "No pause longer than 0.35 s remains (silence between words)",
+        "passed": true,
+        "value": 0.35,
+        "threshold": 0.35,
+        "detail": "0 silent pause(s) over the limit; 5 gap(s) over 0.35 s hold audible non-speech sound: 0.90s at 0:04.59 (after 'Netflix.'), 1.14s at 0:20.42 (after 'YouTube.'), 0.42s at 0:25.30 (after 'means.'), 0.40s at 0:38.20 (after 'problem,'), 0.40s at 0:56.62 (after 'week.')"
+      },
+      {
+        "id": "T1.3b",
+        "name": "No silent stretch longer than 0.35 s in the assembled dialogue (acoustic)",
+        "passed": true,
+        "value": 0.35,
+        "threshold": 0.35,
+        "detail": "threshold -64.9 dBFS; longest silent run ends at 0:13.11"
+      },
+      {
+        "id": "T1.3c",
+        "name": "No word clipped at a cut",
+        "passed": true,
+        "value": 0,
+        "threshold": 0,
+        "detail": "padding at cuts min 0.091s, median 0.120s"
+      },
+      {
+        "id": "T1.4",
+        "name": "No gaps or black frames between clips",
+        "passed": true,
+        "value": 0,
+        "threshold": 0,
+        "detail": ""
+      },
+      {
+        "id": "T1.5",
+        "name": "Audio and video clip lists are identical",
+        "passed": true,
+        "value": "V 9 / A 9",
+        "threshold": "identical",
+        "detail": ""
+      },
+      {
+        "id": "T1.6",
+        "name": "Every edit point removes time",
+        "passed": true,
+        "value": 0,
+        "threshold": 0,
+        "detail": "8 edit point(s); all remove time"
+      },
+      {
+        "id": "T1.7",
+        "name": "Captions line up with the words within \u00b12 frames",
+        "passed": null,
+        "value": null,
+        "threshold": 2,
+        "detail": "no captions in this job"
+      },
+      {
+        "id": "T1.8",
+        "name": "Planned duration = actual duration \u00b1 1 frame",
+        "passed": null,
+        "value": null,
+        "threshold": null,
+        "detail": "no plan supplied"
+      }
+    ]
+  },
+  "applied": true
+}
