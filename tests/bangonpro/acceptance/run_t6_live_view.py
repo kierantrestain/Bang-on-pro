@@ -32,8 +32,8 @@ def _wait_for_socket(sock: Path, timeout_sec: float = 45.0) -> LiveClient:
     while time.monotonic() < deadline:
         if sock.exists():
             try:
-                client = LiveClient(sock)
-                if client.ping().get("status") == "ok":
+                client = LiveClient(socket_path=sock, timeout=30.0)
+                if client.status().get("running"):
                     return client
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
@@ -47,15 +47,15 @@ def verify_live_view(client: LiveClient) -> dict[str, Any]:
 
     # 1. Explicit seek & get_playhead round-trip
     s1 = client.seek_playhead(90)
-    gp = client.get_playhead()
+    gp = int(client.get_playhead())
     checks.append({
         "id": "T6.1_playhead_rpc",
-        "pass": s1.get("status") == "ok" and gp.get("status") == "ok" and int(gp.get("playhead_frame", -1)) >= 0,
-        "detail": f"seek={s1.get('playhead_frame')}, get={gp.get('playhead_frame')}",
+        "pass": s1.get("status") == "ok" and gp >= 0,
+        "detail": f"seek={s1.get('playhead_frame')}, get={gp}",
     })
 
-    # 2. Submit a 4-step live batch with 300ms Watch pacing, pause mid-flight, resume, then verify
-    rev = int(client.get_revision().get("current_revision", 0))
+    # 2. Submit a 4-step live batch with 350ms Watch pacing, pause mid-flight, resume, then verify
+    rev = int(client.state().get("revision") or 0)
     batch = {
         "api_version": "1.0",
         "request_id": "t6-live-batch-1",
@@ -106,7 +106,7 @@ def verify_live_view(client: LiveClient) -> dict[str, Any]:
             break
         time.sleep(0.25)
 
-    playhead_after = int(client.get_playhead().get("playhead_frame", -1))
+    playhead_after = int(client.get_playhead())
     checks.append({
         "id": "T6.3_step_by_step_completion_and_playhead_follow",
         "pass": (not final_live.get("active", True)) and playhead_after >= 60,
@@ -114,9 +114,9 @@ def verify_live_view(client: LiveClient) -> dict[str, Any]:
     })
 
     # 3. Undo last agent step reverts exactly 1 revision/step
-    rev_before_undo = int(client.get_revision().get("current_revision", 0))
-    undo_resp = client.undo(actor_id="t6-harness")
-    rev_after_undo = int(client.get_revision().get("current_revision", 0))
+    rev_before_undo = int(client.state().get("revision") or 0)
+    undo_resp = client.undo(actor="t6-harness")
+    rev_after_undo = int(client.state().get("revision") or 0)
     checks.append({
         "id": "T6.4_undo_reverts_one_step",
         "pass": undo_resp.get("status") == "ok" and rev_after_undo != rev_before_undo,
@@ -124,7 +124,7 @@ def verify_live_view(client: LiveClient) -> dict[str, Any]:
     })
 
     # 4. Live stop cleanly stops an active batch
-    rev2 = int(client.get_revision().get("current_revision", 0))
+    rev2 = int(client.state().get("revision") or 0)
     batch2 = dict(batch, request_id="t6-live-batch-stop", expected_revision=rev2)
     client.live_execute(batch2, step_delay_ms=500)
     time.sleep(0.25)
@@ -149,9 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True, help="Evidence output directory")
     args = ap.parse_args(argv)
 
-    exe = args.app / "Contents" / "MacOS" / "kdenlive"
+    exe = args.app / "Contents" / "MacOS" / "Bang On Pro"
     if not exe.is_file():
-        raise FileNotFoundError(f"App executable not found: {exe}")
+        exe = args.app / "Contents" / "MacOS" / "kdenlive"
+    if not exe.is_file():
+        raise FileNotFoundError(f"App executable not found under {args.app}/Contents/MacOS/")
 
     tmp_root = Path(tempfile.mkdtemp(prefix="bop_t6_"))
     sock_path = Path(tempfile.gettempdir()) / f"bop_t6_{os.getpid()}.sock"

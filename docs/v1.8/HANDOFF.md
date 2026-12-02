@@ -41,7 +41,7 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T15 reference style | PASS (`5315609dc`) |
 | Phases 3–5 Skill Library | **PASS (56 validated skills across all 14 agents)**: GPL-3.0 licence & security audit (`SKILL_LIBRARY_RESEARCH.md`), `department/skill_library.py`, 10-tool `SKILL_TOOLS` + contextual retrieval wired into Director (`test_v18_skill_library.py`: 14/14 pass) |
 | Full test suite | 314+ passed, 4 skipped (+14 new skill library tests) |
-| CI | **Both Linux & macOS Apple Silicon CI GREEN on `7960923cd`** (DMG downloaded & SHA-256 verified on SSD). Linux QA 60-min timeout fix still needs `gh auth refresh -s workflow` |
+| CI | **Both Linux (`46888335100`) & macOS Apple Silicon `1.8.0-rc1` DMG (`46888334763`) 100% GREEN on `43b9d208b`** (DMG SHA-256 `cd96444de31a93423de5e3ceaf896ef0311173cdccfb329eec62759fa2adaf86` verified & mounted at `/Volumes/Bang On Pro`). Linux QA 60-min timeout fix still needs `gh auth refresh -s workflow` |
 
 ## 3. Environment on the owner's Mac (how the work was run)
 
@@ -138,8 +138,9 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
 - **MLT stall (FIXED):** `project_builder.render_kdenlive_project_with_melt()` now strips consumer resize props (`width=`,
   `height=`, `s=WxH`) before invoking `melt`, renders at native project dimensions, and post-scales cleanly via `ffmpeg`.
   Verified on real 4K60 FX3 T2 draft (`1280×720 @ 60000/1001`, 117.0 s, zero stall) + unit tests in `test_v18_render_stability.py`.
-- **Long 4K exports (IN PROGRESS):** `bench_4k_memory.py` measured 46.6 s 4K60 FX3 T2 at 2989.6 MB (`real_time=-2`) vs
-  2421.2 MB (`real_time=-1 buffer=8`, −568.4 MB and 13.5% faster); 3× (140 s) scaling benchmark running to confirm O(1) memory.
+- **Long 4K exports (VERIFIED O(1)):** `bench_4k_memory.py` (`docs/evidence/v1.8/phase10/4k-memory/result.md`) proved
+  bounded O(1) memory scaling across 3× duration on real 4K60 FX3 T2 timelines (`46.6 s` → `3354.0 MB`; `139.8 s` /
+  1.13 GB output → `3416.8 MB`, **`1.02×` ratio**, linear time `2.78×`); `real_time=-1 buffer=8` saves a further `544.5 MB` (`2809.5 MB`).
 - **Interim card text:** full-screen cards from a learned style carry the sentence's opening words. Content-aware
   cards come from the Director (`bop_add_graphic`).
 

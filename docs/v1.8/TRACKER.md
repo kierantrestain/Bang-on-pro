@@ -399,6 +399,7 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   4. *CI CTest fixes from `1192deb5f`*: fixed macOS 104-byte Unix socket path + same-thread IPC event-loop spin in
      `testLiveViewRpcAndPerStepUndo()`, and updated `pollsJobFileAndEmitsFinishedWithSummary()` to assert Defect #11's
      stripped plain-language summary (`Production summary` without raw `# ` markdown).
-  5. *4K60 peak-memory baseline*: on the 46.6 s 4K60 FX3 T2 draft, `real_time=-2` peaked at 2989.6 MB (201.8 s), while
-     `real_time=-1 buffer=8` dropped peak RSS by **568.4 MB** to 2421.2 MB and rendered 13.5% faster (174.6 s); 3× (140 s)
-     scaling run running next after fixing `<track out>` in the benchmark helper.
+  5. *4K60 peak-memory scaling (§5.5 PASS)*: verified on real 4K60 FX3 T2 timelines (`docs/evidence/v1.8/phase10/4k-memory/result.md`):
+     `1×` (46.61 s, 371.8 MB) peaked at `3354.0 MB` (98.6 s); `3×` (139.84 s, 1127.7 MB) peaked at `3416.8 MB` (273.9 s) —
+     a **`1.02×` RSS ratio across `3×` duration**, confirming O(1) bounded MLT working-set memory (no leak). Setting
+     `real_time=-1 buffer=8` cuts baseline RSS by a further `544.5 MB` (`2809.5 MB`).

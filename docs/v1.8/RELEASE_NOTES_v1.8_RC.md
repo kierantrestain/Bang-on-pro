@@ -2,7 +2,11 @@
 
 *Date:* 2 December 2026  
 *Branch:* `bangonpro/v1.8-integration`  
-*Distribution Status:* **Internal Release Candidate (unsigned / un-notarised)**. Apple Developer ID signing and notarisation are explicitly deferred by the project owner.  
+*Verified Build Commit:* `43b9d208b` (`1.8.0-rc1 (build 43b9d208b, Kdenlive 24.08.3)`)  
+*Linux CI (Build, CTest, QA & 10-min Long-Form):* **PASS** (`46888335100`)  
+*macOS Apple Silicon CI (arm64 DMG + 7/7 Qt6 CTest + Sustained Benchmark):* **PASS** (`46888334763`)  
+*Verified macOS arm64 DMG SHA-256:* `cd96444de31a93423de5e3ceaf896ef0311173cdccfb329eec62759fa2adaf86` (`260,821,661` bytes)  
+*Distribution Status:* **Internal Release Candidate (ad-hoc signed, unsigned / un-notarised)**. Apple Developer ID signing and notarisation are explicitly deferred by the project owner.  
 *Licence:* `GPL-3.0-only OR LicenseRef-KDE-Accepted-GPL` — see [`LICENCE_REGISTER.md`](LICENCE_REGISTER.md).
 
 ---
@@ -48,7 +52,7 @@ Bang On Pro V1.8 transforms the AI editing workflow from a brittle draft generat
 | Reference-style editing (T15) | N/A | **PASS** (7/8 diverging dimensions moved closer, 0 further) | **PASS** |
 | Built-in skill library (Phases 3–5) | 0 built-in skills | **56 validated skills** across 14 agents | **PASS** |
 | MLT 4K60→720p resized render (§5.5) | Stalled / crashed in MLT swscale | Completes cleanly in `117.0 s` (`1280×720 @ 60000/1001`, AAC audio intact) | **PASS** |
-| Long 4K60 export memory scaling (§5.5) | Unmeasured (`3.6 GB` at 47 s) | *Pending benchmark completion* | *In progress* |
+| Long 4K60 export memory scaling (§5.5) | Unmeasured (`3.6 GB` at 47 s) | **Bounded O(1) (`1.02×` across `3×` duration)**: `3,354 MB` (46.6 s) → `3,417 MB` (139.8 s / 1.13 GB); `real_time=-1 buffer=8` cuts RSS by `544.5 MB` to `2,810 MB` | **PASS** |
 
 ---
 

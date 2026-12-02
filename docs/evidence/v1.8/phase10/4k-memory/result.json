@@ -1,0 +1,51 @@
+{
+  "platform": "Darwin arm64",
+  "bounded_memory_scaling": true,
+  "rss_growth_3x_vs_1x": 1.02,
+  "low_buffer_rss_reduction_mb": 544.5,
+  "runs": [
+    {
+      "label": "1x_default",
+      "consumer_props": [
+        "real_time=-2"
+      ],
+      "elapsed_sec": 98.6,
+      "peak_rss_mb": 3354.0,
+      "duration_sec": 46.61,
+      "width": 3840,
+      "height": 2160,
+      "fps": "60000/1001",
+      "output_mb": 371.75,
+      "has_audio": true
+    },
+    {
+      "label": "1x_low_buffer",
+      "consumer_props": [
+        "real_time=-1",
+        "buffer=8"
+      ],
+      "elapsed_sec": 144.64,
+      "peak_rss_mb": 2809.5,
+      "duration_sec": 46.61,
+      "width": 3840,
+      "height": 2160,
+      "fps": "60000/1001",
+      "output_mb": 371.75,
+      "has_audio": true
+    },
+    {
+      "label": "3x_default",
+      "consumer_props": [
+        "real_time=-2"
+      ],
+      "elapsed_sec": 273.92,
+      "peak_rss_mb": 3416.8,
+      "duration_sec": 139.84,
+      "width": 3840,
+      "height": 2160,
+      "fps": "60000/1001",
+      "output_mb": 1127.65,
+      "has_audio": true
+    }
+  ]
+}

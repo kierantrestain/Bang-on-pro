@@ -121,11 +121,11 @@ def test_t6_live_view_verifier_checks_pause_playhead_and_single_step_undo():
             self.playhead = frame
             return {"status": "ok", "playhead_frame": frame}
 
-        def get_playhead(self) -> dict:
-            return {"status": "ok", "playhead_frame": self.playhead}
+        def get_playhead(self) -> int:
+            return self.playhead
 
-        def get_revision(self) -> dict:
-            return {"status": "ok", "current_revision": self.rev}
+        def state(self) -> dict:
+            return {"revision": self.rev}
 
         def live_execute(self, batch: dict, *, step_delay_ms: int = 300) -> dict:
             self.active = True
@@ -156,7 +156,7 @@ def test_t6_live_view_verifier_checks_pause_playhead_and_single_step_undo():
                 "live": {"active": self.active, "paused": self.paused, "current_step": self.step, "total_steps": self.total},
             }
 
-        def undo(self, *, actor_id: str = "test") -> dict:
+        def undo(self, *, actor: str = "test") -> dict:
             self.rev -= 1
             return {"status": "ok", "current_revision": self.rev}
 
