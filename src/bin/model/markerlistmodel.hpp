@@ -46,9 +46,7 @@ public:
      */
     bool addMarker(GenTime pos, const QString &comment, int type = -1);
     bool addMarkers(const QMap<GenTime, QString> &markers, int type = -1);
-
-protected:
-    /** @brief Same function but accumulates undo/redo */
+    /** @brief Same function but accumulates undo/redo (used by transactional timeline batches) */
     bool addMarker(GenTime pos, const QString &comment, int type, Fun &undo, Fun &redo);
 
 public:
