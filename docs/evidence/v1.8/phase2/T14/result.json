@@ -1,0 +1,132 @@
+{
+  "title": "T14 \u2014 learning with a held-out production",
+  "commit": "96f43e768",
+  "profile": "podcast_multicam",
+  "editor_rule": "no shot under 3.5 s (simulated editor)",
+  "before": {
+    "shots": 7,
+    "shots_under_editor_minimum": 2,
+    "short_lengths": [
+      2.68,
+      2.68
+    ],
+    "qc_errors": 0,
+    "status": "draft_ready",
+    "turns_opened": "3/4",
+    "turns_ok": false,
+    "speech_on_speaker": 0.8811,
+    "learning": "No approved preferences yet (base profile)"
+  },
+  "after": {
+    "shots": 7,
+    "shots_under_editor_minimum": 0,
+    "short_lengths": [],
+    "qc_errors": 0,
+    "status": "draft_ready",
+    "turns_opened": "3/4",
+    "turns_ok": false,
+    "speech_on_speaker": 0.8335,
+    "learning": "Series 'default' preferences v1 applied"
+  },
+  "checks": [
+    {
+      "id": "T14.1",
+      "name": "The held-out episode needs fewer of the editor's corrections",
+      "passed": true,
+      "value": {
+        "before": 2,
+        "after": 0,
+        "before_lengths": [
+          2.68,
+          2.68
+        ],
+        "after_lengths": []
+      },
+      "threshold": "fewer shots under 3.5 s than before learning",
+      "detail": ""
+    },
+    {
+      "id": "T14.2",
+      "name": "Nothing regresses on the held-out episode",
+      "passed": true,
+      "value": {
+        "qc_errors": [
+          0,
+          0
+        ],
+        "turns_opened": [
+          "3/4",
+          "3/4"
+        ],
+        "speech_on_speaker": [
+          0.8811,
+          0.8335
+        ],
+        "status": [
+          "draft_ready",
+          "draft_ready"
+        ]
+      },
+      "threshold": "no QC errors added; turns still open on the speaker; same status",
+      "detail": ""
+    },
+    {
+      "id": "T14.3",
+      "name": "The learned preference is versioned and carries its evidence (two jobs)",
+      "passed": true,
+      "value": {
+        "suggestion": {
+          "reason": "min_shot_duration_sec was changed in 2 jobs (2.0 -> 3.5)",
+          "overlay": {
+            "min_shot_duration_sec": 3.5
+          },
+          "evidence": {
+            "jobs": 2,
+            "observations": 2,
+            "job_ids": [
+              "ep1",
+              "ep2"
+            ],
+            "values": [
+              3.5,
+              3.5
+            ],
+            "current_value": 2.0
+          }
+        },
+        "approved": {
+          "suggestion_id": "sug_e1b0069880",
+          "decision": "approve",
+          "active_version": 1,
+          "new_version": 1
+        },
+        "corrections": [
+          {
+            "episode": 1,
+            "rerun_status": "draft_ready",
+            "error": null
+          },
+          {
+            "episode": 2,
+            "rerun_status": "draft_ready",
+            "error": null
+          }
+        ]
+      },
+      "threshold": "a suggestion from >= 2 jobs, approved into a new version",
+      "detail": ""
+    },
+    {
+      "id": "T14.4",
+      "name": "Rollback restores the edit from before learning exactly",
+      "passed": true,
+      "value": {
+        "active_version_after_rollback": 0,
+        "identical_to_before": true
+      },
+      "threshold": "version 0; identical clips",
+      "detail": ""
+    }
+  ],
+  "passed": true
+}

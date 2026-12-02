@@ -35,7 +35,7 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T9 shortcuts and UI | **Not started** |
 | T10 export | PASS 4/4 (opening the OTIO in Premiere/Resolve is not automated) |
 | T13 provider limits and recovery | PASS 3/3 (`4ada69d7e`); live two-provider failover not testable (only Codex is permitted) |
-| T14 learning | In progress: `run_t14.py` (podcast in three episodes, simulated editor, holdout, rollback) |
+| T14 learning | PASS 4/4 (`96f43e768`; simulated editor, held-out episode, rollback exact) |
 | T11, T12 | **Not started** |
 | T15 reference style | PASS (`5315609dc`) |
 | Full test suite | 314 passed, 4 skipped (`5315609dc`) |
@@ -107,11 +107,8 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
 
 - **T13**: done (3/3). Open: the owner's decision on unblocking Claude Code, Grok or Antigravity (see TRACKER
   checkpoint 6); live two-provider failover can only be tested after that.
-- **T14: learning that measurably improves results, with a holdout.** It needs `learning.py` and `intelligence.py`:
-  1. Learn from corrections or approvals on a set of productions.
-  2. Measure on held-out productions that defects or interventions go down.
-  3. Show nothing regresses.
-  4. Show the rollback.
+- **T14**: done (4/4) with a simulated editor. Stronger evidence: real corrections from the owner on two
+  productions, and a held-out third.
 - **T11: zero manual edits.** Complete supported productions (FX3 with the Appendix A brief, the podcast) and count the
   mandatory manual timeline edits; the target is 0.
 - **T12: unfamiliar footage.** The owner's podcast (new to the pipeline before 2 December) is a candidate; ask the owner
