@@ -146,3 +146,26 @@ def test_the_trim_is_corrected_by_what_the_render_measures() -> None:
     added = _with_render_trim([{"request_id": "r", "operations": [chain]}], -0.8)[0]["operations"]
     assert [op["params"]["filter_id"] for op in added] == ["flt_a1_loudnorm", "flt_a1_loudness_trim"] and added[1]["params"]["mlt_params"]["level"] == -0.8
     assert _with_render_trim(batches, 0.0) is batches
+
+
+def test_a_spoken_list_becomes_numbered_steps_when_the_brief_asks() -> None:
+    """T2/T11: "Use simple diagrams or numbered steps where the spoken content supports them" was left undone though
+    FX3 says "Proper TV is different. Sets, multiple cameras, formats, you can explain in one sentence…"."""
+    from bangonpro.ai_engine.department import editorial_graphics as eg
+    from bangonpro.ai_engine.state import ProjectAnalysisState, TranscriptSegment
+
+    def seg(i: int, t: float, text: str) -> TranscriptSegment:
+        words = [{"word": w, "start_sec": round(t + k * 0.4, 2), "end_sec": round(t + k * 0.4 + 0.35, 2)} for k, w in enumerate(text.split())]
+        return TranscriptSegment(segment_id=f"s{i}", start_sec=t, end_sec=words[-1]["end_sec"], speaker_id="Host", camera_id="cam", text=text, confidence=0.9,
+                                 is_low_confidence=False, energy_db=-20.0, is_neural_inference=True, words=words)
+
+    st = ProjectAnalysisState(project_id="p", sequence_id="s", profile={}, output_dir="/tmp")
+    st.transcript_segments = [seg(0, 0.0, "Proper TV is different."), seg(1, 2.0, "Sets, multiple cameras, formats, you can explain in one sentence."),
+                              seg(2, 8.0, "Yeah, yeah, yeah, okay."), seg(3, 11.0, "So, um, like, I think so.")]
+    lists = eg.spoken_lists(st)
+    assert [x["items"] for x in lists] == [["Sets", "Multiple cameras", "Formats"]] and lists[0]["lead"] == "Proper TV is different"
+    st.instruction = "Use simple diagrams or numbered steps where the spoken content supports them."
+    cards = eg.plan_spoken_lists(st, [])
+    assert cards and cards[0]["title"] == "1. Sets\n2. Multiple cameras\n3. Formats" and abs(cards[0]["start_sec"] - 1.8) < 0.01
+    st.instruction = "Cut the pauses."
+    assert eg.plan_spoken_lists(st, []) == []  # only when the brief asks for steps, lists or diagrams

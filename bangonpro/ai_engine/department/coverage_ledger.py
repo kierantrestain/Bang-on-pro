@@ -156,7 +156,18 @@ def verify(brief: str, compiled: Any, doc: dict[str, Any], st: Any) -> list[dict
 
     def diagrams() -> tuple[str, str]:
         g = kinds("diagram", "numbered_steps", "steps", "list", "chart") + [x for x in graphics if len(_ENUMERATOR.findall(x["text"])) >= 2 and x["kind"] not in ("diagram", "numbered_steps", "steps", "list", "chart")]
-        return ("done", listed(g)) if g else ("not_done", "No diagram or numbered steps were added.")
+        if g:
+            return "done", listed(g)
+        # V1.8 (T11): "where the spoken content supports them" - with no list in the speech there is nothing to number
+        from bangonpro.ai_engine.department.editorial_graphics import spoken_lists
+
+        try:
+            said = spoken_lists(st) if st is not None else []
+        except Exception:  # noqa: BLE001 - the check never blocks the report
+            said = []
+        if not said:
+            return "unchecked", "The speech has no list or steps to number; a diagram is for the editor to decide."
+        return "not_done", f"No diagram or numbered steps were added, though a list is said ({', '.join(said[0]['items'])})."
 
     def motion() -> tuple[str, str]:
         g = [x for x in graphics if x["kind"] != "lower_third"]

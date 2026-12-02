@@ -223,6 +223,74 @@ def plan_fullscreen_cards(state: Any, occupied: list[tuple[float, float]]) -> li
     return sorted(cards, key=lambda c: c["start_sec"])
 
 
+_NOT_ITEMS = frozenset({"yeah", "yes", "no", "ok", "okay", "so", "um", "uh", "like", "well", "right", "and", "but", "bro", "man", "mate", "you know", "i mean"})
+_LIST_ITEM = re.compile(r"^[A-Za-z][A-Za-z'\-]*(?:\s+[A-Za-z][A-Za-z'\-]*){0,2}$")
+
+
+def spoken_lists(state: Any) -> list[dict[str, Any]]:
+    """Lists the speaker actually says (V1.8, T11/T2: "Use simple diagrams or numbered steps where the spoken content
+    supports them"): three or more short comma-separated items in one sentence ("Sets, multiple cameras, formats, you
+    can explain…"), headed by the sentence before it. Times are on the master clock, from the items' own words."""
+    words = [w for s in sorted((x for x in state.transcript_segments if not x.deleted), key=lambda x: x.start_sec) for w in et.segment_words(s)]
+    sentences: list[list[dict[str, Any]]] = [[]]
+    for w in words:
+        sentences[-1].append(w)
+        if et.ends_sentence(str(w.get("word", ""))):
+            sentences.append([])
+    out: list[dict[str, Any]] = []
+    for k, sent in enumerate(sentences):
+        chunks: list[list[dict[str, Any]]] = [[]]
+        for w in sent:
+            chunks[-1].append(w)
+            if str(w.get("word", "")).rstrip().endswith(","):
+                chunks.append([])
+        run: list[list[dict[str, Any]]] = []
+        for ch in chunks:
+            text = " ".join(str(w["word"]).strip(" ,.;:!?") for w in ch).strip()
+            if ch and _LIST_ITEM.match(text) and str(ch[-1]["word"]).rstrip().endswith(","):
+                run.append(ch)
+                continue
+            if ch and _LIST_ITEM.match(text) and len(run) >= 2:  # the last item may close the sentence or lead on
+                run.append(ch)
+            if len(run) >= 3:
+                break
+            run = []
+        if len(run) < 3:
+            continue
+        items = [" ".join(str(w["word"]).strip(" ,.;:!?") for w in ch).strip() for ch in run[:6]]
+        lowered = [i.lower() for i in items]
+        if len(set(lowered)) < len(lowered) or any(i in _NOT_ITEMS for i in lowered):
+            continue  # "yeah, yeah, yeah" or "so, um, like" is talk, not a list
+        lead_words = sentences[k - 1] if k > 0 else []
+        lead = " ".join(str(w["word"]).strip() for w in lead_words).strip().rstrip(".!?")
+        out.append({"start_sec": float(run[0][0]["start_sec"]), "end_sec": float(run[-1][-1]["end_sec"]),
+                    "items": [i[:1].upper() + i[1:] for i in items], "lead": lead if 0 < len(lead) <= 40 else ""})
+    return out
+
+
+def plan_spoken_lists(state: Any, occupied: list[tuple[float, float]]) -> list[dict[str, Any]]:
+    """Numbered-list cards for the spoken lists when the brief asks for numbered steps, lists or diagrams; each is shown
+    as the list is said (from its first item, at least 4 s) and keeps clear of other graphics."""
+    brief = str(getattr(state, "instruction", "") or "").lower()
+    if not re.search(r"\bnumbered (?:steps|lists?|points)\b|\bdiagrams?\b|\bsteps\b|\blists?\b", brief):
+        return []
+    cards = []
+    for lst in spoken_lists(state):
+        t = _to_edited(state, lst["start_sec"])
+        e = _to_edited(state, lst["end_sec"])
+        if t is None:
+            continue
+        dur = max(4.0, min(6.0, (e if e is not None else t) - t + 1.5))
+        win = (round(max(0.0, t - 0.2), 3), round(max(0.0, t - 0.2) + dur, 3))
+        if not _free(win, occupied):
+            continue
+        occupied.append(win)
+        cards.append({"kind": "numbered_list", "title": "\n".join(f"{i}. {x}" for i, x in enumerate(lst["items"], start=1)), "subtitle": lst["lead"],
+                      "start_sec": win[0], "duration_sec": round(dur, 3), "animation": "slide_left", "anchored": True,
+                      "rationale": f"Numbered list of what is said at {lst['start_sec']:.1f}s: {', '.join(lst['items'])}"})
+    return cards
+
+
 def plan_lower_thirds(state: Any, occupied: list[tuple[float, float]] | None = None) -> list[dict[str, Any]]:
     """Context-aware lower-third windows on the edited timeline (dict rows; see module doc)."""
     from bangonpro.ai_engine.department.editorial_pacing import format_key
@@ -341,7 +409,9 @@ __all__ = [
     "get_template",
     "plan_fullscreen_cards",
     "plan_lower_thirds",
+    "plan_spoken_lists",
     "plan_topic_cards",
     "register_template",
+    "spoken_lists",
     "validate_graphic",
 ]

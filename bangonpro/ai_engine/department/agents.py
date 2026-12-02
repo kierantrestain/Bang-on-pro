@@ -1202,7 +1202,9 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
     # V1.6 Intelligent Motion Graphics: scoreboards, stats, comparisons, charts, animated captions, callouts, transitions, social CTA
     total_sec = st.rough_cut_shots[-1].timeline_out_sec if st.rough_cut_shots else max((s.end_sec for s in st.transcript_segments), default=0.0)
     requested_mg = mg.parse_motion_graphics_from_brief(str(st.instruction or ""), st.profile, total_sec=total_sec)
-    placed_mg = mg.allocate_motion_graphics_slots(requested_mg, occupied=reserved, total_sec=total_sec)
+    # V1.8 (T11): lists the speaker says become numbered steps, at the moment they are said (anchored, not slotted)
+    anchored = eg.plan_spoken_lists(st, reserved) if st.transcript_segments else []
+    placed_mg = anchored + mg.allocate_motion_graphics_slots(requested_mg, occupied=reserved, total_sec=total_sec)
     for idx, item in enumerate(placed_mg, start=1):
         kind = str(item["kind"])
         tmpl = mg.MOTION_TEMPLATES.get(kind, mg.MOTION_TEMPLATES["callout"])
