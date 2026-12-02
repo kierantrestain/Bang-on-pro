@@ -205,22 +205,22 @@ def build_audio_restoration_chain(
     filters.append(
         AudioFilterSpec(
             filter_id=f"flt_{track_slug}_loudnorm",
-            # Smooth EBU R128 loudness leveling: discontinuity_reset=0 and window=6.0 / max_rate=1.5
-            # eliminate pumping across jump cuts while still lifting quiet raw camera mics (-33 dBFS)
-            # cleanly to -14 LUFS; the brickwall alimiter below guarantees zero clipping.
+            # Keep live dynamic_loudness strictly gentle (max +2 dB) so Kdenlive live scrubbing/playback
+            # never sits quiet at -35 dB or explodes with +17 dB spikes on cuts; exact loudness lift is
+            # applied by a steady calibrated volume stage in trim_to_measured_loudness() before alimiter.
             mlt_service="dynamic_loudness",
             mlt_params={
                 "target_loudness": target_lufs,
                 "window": 6.0,
-                "max_gain": 18.0,
-                "min_gain": -12.0,
-                "max_rate": 1.5,
+                "max_gain": 2.0,
+                "min_gain": -4.0,
+                "max_rate": 1.0,
                 "discontinuity_reset": 0,
             },
             ffmpeg_filter=f"loudnorm=I={target_lufs:.1f}:TP={safe_tp:.1f}:LRA=7",
             track_id=target_track_id,
             enabled=True,
-            rationale=f"EBU R128 broadcast loudness normalization to {target_lufs:.1f} LUFS / {safe_tp:.1f} dBTP",
+            rationale=f"Gentle EBU R128 loudness stabilizer toward {target_lufs:.1f} LUFS / {safe_tp:.1f} dBTP",
         )
     )
 
@@ -296,23 +296,25 @@ def generate_ass_subtitles(
 ) -> str:
     """Render edited-timeline captions as a strictly valid SubStation Alpha v4+ (.ass) document."""
     style = caption_style or {}
-    font_family = str(style.get("font_family", "DejaVu Sans"))
+    font_family = str(style.get("font_family", "Helvetica Neue"))
+    if font_family == "DejaVu Sans" and Path("/System/Library/Fonts/HelveticaNeue.ttc").is_file():
+        font_family = "Helvetica Neue"
     # Profile font_size_px / outline_width are authored at 1080p; scale proportionally to PlayResY so 4K
-    # captions never shrink to half height, and enforce a crisp readable minimum (~5.2% of frame height).
+    # captions never shrink to half height, and enforce a crisp readable minimum (~5.4% of frame height).
     res_scale = max(0.5, float(height) / 1080.0)
-    raw_px = float(style.get("font_size_px", 56))
-    font_size = max(round(height * 0.052), round(raw_px * res_scale) if raw_px <= 80 else round(raw_px))
-    margin_v = max(48, round(height * 0.075))
-    margin_h = max(48, round(width * 0.06))
+    raw_px = float(style.get("font_size_px", 58))
+    font_size = max(round(height * 0.054), round(raw_px * res_scale) if raw_px <= 80 else round(raw_px))
+    margin_v = max(54, round(height * 0.080))
+    margin_h = max(60, round(width * 0.08))
     primary_ass = _hex_to_ass_color(str(style.get("primary_color_hex", "#FFFFFF")), alpha=0)
     accent_ass = _hex_to_ass_color(
         str(style.get("highlight_color_hex", brand_accent_hex)), alpha=0
     )
     outline_ass = _hex_to_ass_color(str(style.get("outline_color_hex", "#121212")), alpha=0)
-    outline_w = round(max(3.5, float(style.get("outline_width", 4.0))) * res_scale, 1)
-    shadow_w = round(2.0 * res_scale, 1)
+    outline_w = round(max(4.0, float(style.get("outline_width", 4.5))) * res_scale, 1)
+    shadow_w = round(2.2 * res_scale, 1)
     align_code = _ASS_ALIGNMENT_MAP.get(str(style.get("alignment", "bottom_center")), 2)
-    max_chars = min(36, int(style.get("max_chars_per_line", 34)))
+    max_chars = min(28, int(style.get("max_chars_per_line", 26)))
     uppercase = bool(style.get("uppercase", False))
 
     lines = [
@@ -1105,12 +1107,12 @@ def prepare_audio_restoration(state: ProjectAnalysisState) -> list[AudioFilterSp
 
 
 def trim_to_measured_loudness(state: ProjectAnalysisState, *, max_db: float = 6.0) -> dict[str, Any] | None:
-    """Measure the assembled dialogue through the restoration chain and add a final gain so it lands on the target.
+    """Measure assembled dialogue through the pre-loudnorm chain (highpass + compand) and insert a
+    steady calibrated static volume gain BEFORE dynamic_loudness and the final alimiter.
 
-    V1.8 (T2 on FX3): the chain's one-pass EBU R128 normaliser left a 68 s programme at -15.3 LUFS against -14 (±1),
-    and Quality Control blocked the draft. A gain before the normaliser would be undone by it, so the trim is the
-    last stage of the dialogue track (and of its ffmpeg twin, which Quality Control measures through). Measured
-    again after the trim; nothing is changed when the assembled dialogue cannot be measured.
+    Measuring pre-loudnorm gives the exact static dB lift needed so BOTH live Kdenlive playback
+    (where dynamic_loudness is capped at +2 dB to prevent seek/cut blasts) AND headless melt exports
+    land squarely on target_lufs from Frame 0 with zero pumping or clipping.
     """
     if not state.intent.restore_audio or not state.audio_filters or not state.command_batches:
         return None
@@ -1126,24 +1128,47 @@ def trim_to_measured_loudness(state: ProjectAnalysisState, *, max_db: float = 6.
     except (ValueError, KeyError) as exc:
         return {"measured_lufs": None, "why": f"no assembled dialogue yet ({exc})"}
     compiled.audio_filters = [{"mlt_service": f.mlt_service, "filter_id": f.filter_id} for f in state.audio_filters if f.enabled]
+    # Measure through the pre-loudnorm chain (highpass + compand) so we compute the true static makeup gain
+    pre_chain = ",".join(
+        f.ffmpeg_filter
+        for f in state.audio_filters
+        if f.track_id == "A1" and f.enabled and f.mlt_service not in ("dynamic_loudness", "avfilter.alimiter")
+    )
+    saved_fg = state.ffmpeg_audio_filtergraph
+    if pre_chain:
+        state.ffmpeg_audio_filtergraph = pre_chain
     view = DraftView(state, compiled)
     lufs, how = _dialogue_lufs(view)
+    state.ffmpeg_audio_filtergraph = saved_fg
     out: dict[str, Any] = {"target_lufs": target, "measured_lufs": lufs, "method": how, "trim_db": 0.0}
     if lufs is None:
         return out
-    delta = round(max(-max_db, min(max_db, target - lufs)), 2)
+    delta = round(max(-12.0, min(max_db, target - lufs)), 2)
     if abs(delta) >= 0.3:
         trim_spec = AudioFilterSpec(
-            filter_id="flt_a1_loudness_trim", mlt_service="volume", mlt_params={"level": delta, "gain": f"{delta:.2f}dB"}, ffmpeg_filter=f"volume={delta:.2f}dB",
-            track_id="A1", enabled=True, rationale=f"Measured {lufs:.1f} LUFS after the chain; {delta:+.1f} dB lands the dialogue on {target:.1f} LUFS")
-        # Keep the true-peak limiter as the final stage on A1 so loudness trim can never push peaks over ceiling
-        lim_idx = next((i for i, f in enumerate(state.audio_filters) if f.track_id == "A1" and f.mlt_service == "avfilter.alimiter"), None)
-        if lim_idx is not None:
-            state.audio_filters.insert(lim_idx, trim_spec)
-            state.ffmpeg_audio_filtergraph = ",".join(f.ffmpeg_filter for f in state.audio_filters if f.track_id == "A1" and f.enabled)
+            filter_id="flt_a1_loudness_trim",
+            mlt_service="volume",
+            mlt_params={"level": delta, "gain": f"{delta:.2f}dB"},
+            ffmpeg_filter=f"volume={delta:.2f}dB",
+            track_id="A1",
+            enabled=True,
+            rationale=f"Measured {lufs:.1f} LUFS pre-limiter; steady {delta:+.1f} dB gain lands dialogue on {target:.1f} LUFS",
+        )
+        # Insert BEFORE dynamic_loudness and alimiter so steady calibrated gain feeds the gentle stabilizer & limiter
+        ins_idx = next(
+            (i for i, f in enumerate(state.audio_filters) if f.track_id == "A1" and f.mlt_service in ("dynamic_loudness", "avfilter.alimiter")),
+            None,
+        )
+        if ins_idx is not None:
+            state.audio_filters.insert(ins_idx, trim_spec)
         else:
             state.audio_filters.append(trim_spec)
-            state.ffmpeg_audio_filtergraph = f"{chain},volume={delta:.2f}dB"
+        # Rebuild ffmpeg twin using static gain + limiter (matching MLT's exact steady level)
+        state.ffmpeg_audio_filtergraph = ",".join(
+            f.ffmpeg_filter
+            for f in state.audio_filters
+            if f.track_id == "A1" and f.enabled and f.mlt_service != "dynamic_loudness"
+        )
         out["trim_db"] = delta
         out["after_lufs"] = _dialogue_lufs(view)[0]
     state.metadata["loudness_trim"] = out
@@ -1269,9 +1294,12 @@ def prepare_captions(state: ProjectAnalysisState) -> list[CaptionCue]:
 def emit_caption_ops(state: ProjectAnalysisState, builder: TimelineCommandBuilder) -> int:
     before = builder.operation_count
     caption_style = get_effective_profile_settings(state.profile)["caption_style"]
+    max_chars = min(28, int(caption_style.get("max_chars_per_line", 26)))
+    uppercase = bool(caption_style.get("uppercase", False))
     for cue in state.captions:
         in_f = state.sec_to_frame(cue.start_sec)
         out_f = max(in_f, state.sec_to_frame(cue.end_sec) - 1)  # inclusive last frame: the cue ends at its end boundary
+        wrapped_text = _wrap_caption_text(cue.text, max_chars_per_line=max_chars, uppercase=uppercase)
         builder.add_operation(
             "add_caption",
             track_id="V2",
@@ -1281,7 +1309,7 @@ def emit_caption_ops(state: ProjectAnalysisState, builder: TimelineCommandBuilde
             params={
                 "index": cue.index,
                 "speaker_id": cue.speaker_id,
-                "text": cue.text,
+                "text": wrapped_text,
                 "srt_path": state.artifacts.get("captions_srt", ""),
                 "ass_path": state.artifacts.get("captions_ass", ""),
                 "caption_style": caption_style,

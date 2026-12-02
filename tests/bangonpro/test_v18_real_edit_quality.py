@@ -107,7 +107,7 @@ def test_audio_chain_uses_single_compand_dual_highpass_bounded_loudness_and_limi
     hp = next(f for f in a1 if f.mlt_service == "avfilter.highpass")
     assert hp.mlt_params["av.f"] == 80.0 and "av.frequency" not in hp.mlt_params
     ld = next(f for f in a1 if f.mlt_service == "dynamic_loudness")
-    assert ld.mlt_params["max_gain"] <= 18.0 and ld.mlt_params["discontinuity_reset"] == 0
+    assert ld.mlt_params["max_gain"] <= 2.5 and ld.mlt_params["discontinuity_reset"] == 0
 
 
 def test_4k_ass_captions_scale_proportionally_and_fullscreen_card_uses_pixel_size() -> None:
@@ -142,3 +142,36 @@ def test_spoken_callouts_ground_graphics_in_transcript(tmp_path: Path) -> None:
     callouts = eg.plan_spoken_callouts(st, [])
     assert len(callouts) >= 2, callouts
     assert all(c["kind"] == "callout" and c["animation"] == "slide_right" for c in callouts)
+
+
+def test_spoken_text_repair_and_pro_graphics_rendering(tmp_path: Path) -> None:
+    from bangonpro.ai_engine.department import pro_graphics as pg
+    from bangonpro.ai_engine.department.editorial_captions import repair_spoken_text
+
+    repaired = repair_spoken_text("models like Claude chagypt Grok anti -gravity and Amazon amazon and I Have apps like go high level or whisper flow or premiere pro")
+    assert "ChatGPT" in repaired and "Antigravity" in repaired and "GoHighLevel" in repaired
+    assert "Wispr Flow" in repaired and "Premiere Pro" in repaired
+    assert "Amazon amazon" not in repaired and "I Have" not in repaired
+
+    hero = pg.render_fullscreen_hero_png(title="Reverse-Engineer Any SaaS", subtitle="01 · CORE IDEA", accent_hex="#183868", out_path=tmp_path / "hero.png")
+    split = pg.render_split_list_png(header="AI MODELS", items=["Claude", "ChatGPT", "Grok"], accent_hex="#183868", out_path=tmp_path / "split.png")
+    callout = pg.render_glass_callout_png(title="One-Time Payment", badge="KEY POINT", accent_hex="#183868", out_path=tmp_path / "callout.png")
+    title = pg.render_opening_title_png(title="Building AI Software", accent_hex="#183868", out_path=tmp_path / "title.png")
+    for p in (hero, split, callout, title):
+        assert p.is_file() and p.stat().st_size > 4000
+    xml = pg.wrap_png_as_kdenlivetitle(hero, width=3840, height=2160, duration_frames=90)
+    assert 'type="QGraphicsPixmapItem"' in xml and 'width="3840" height="2160"' in xml
+
+    # Long opening titles split cleanly instead of truncating mid-word
+    main_t, sub_t = pg._split_long_opening_title("Building AI Software Without Subscriptions", "")
+    assert main_t == "Building AI Software" and sub_t == "Without Subscriptions"
+    split_title = pg.render_opening_title_png(title="Building AI Software Without Subscriptions", accent_hex="#183868", out_path=tmp_path / "title_long.png")
+    assert split_title.is_file() and split_title.stat().st_size > 4000
+
+    # Weak conversational fragments are rejected for full-screen hero cards
+    assert eg._card_headline_quality("individuals and basically offer") < 0
+    assert eg._card_headline_quality("one on one now") < 0
+    assert eg._card_headline_quality("do content for it now") < 0
+    assert eg._card_headline_quality("Reverse-Engineer Any Software") > 20
+
+

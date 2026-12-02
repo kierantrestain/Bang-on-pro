@@ -969,7 +969,7 @@ def run_audio_engineer(ctx: AgentContext) -> AgentOutcome:
     st = ctx.state
     plan = engineer_audio(ctx) if st.intent.restore_audio else {}
     agq.prepare_audio_restoration(st)
-    trim = agq.trim_to_measured_loudness(st)
+    trim = agq.trim_to_measured_loudness(st, max_db=20.0)
     b = agq.new_agent_builder(st, agent_id="audio_engineer", agent_role="audio_engineer", transaction_label="Audio Engineer: dialogue cleanup, mic balance & loudness")
     n = agq.emit_audio_ops(st, b)
     for cam, dc in (plan.get("declip") or {}).items():
@@ -1079,6 +1079,7 @@ def _flag_uncertain_words(st: Any, b: Any) -> list[str]:
 def run_graphics(ctx: AgentContext) -> AgentOutcome:
     from bangonpro.ai_engine.department import editorial_graphics as eg
     from bangonpro.ai_engine.department import motion_graphics as mg
+    from bangonpro.ai_engine.department import pro_graphics as pg
 
     st = ctx.state
     rules = st.profile.get("graphics_rules", {}) or {}
@@ -1087,7 +1088,7 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
     if not title and re.search(r"\b(?:opening\s+title|title\s+card|animated\s+title)\b", str(st.instruction or ""), re.IGNORECASE):
         title = eg.infer_opening_title(st)
     want_title = bool(title and rules.get("enable_title_card", True))
-    title_sec = float(min(6.0, max(2.0, float(rules.get("title_card_duration_sec", 3.0)))))
+    title_sec = float(min(5.0, max(2.2, float(rules.get("title_card_duration_sec", 3.2)))))
     spec = st.profile["video_spec"]
     width, height = int(spec["width"]), int(spec["height"])
     fps = max(1.0, float(st.fps))
@@ -1097,6 +1098,8 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
     animate_graphics = bool(rules.get("animate_graphics", True))
     captions_active = bool(st.captions or st.intent.add_captions)
     caption_align = str((st.profile.get("caption_style") or {}).get("alignment", "bottom_center"))
+    gfx_dir = Path(st.output_dir) / "graphics"
+    gfx_dir.mkdir(parents=True, exist_ok=True)
 
     def _add_animation(clip_id: str, dur_frames: int, animation: str, label: str) -> str:
         rect_kf = mg.build_qtblend_animation_rect(animation=animation, width=width, height=height, duration_frames=dur_frames, fps=fps)
@@ -1112,32 +1115,63 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
             )
         return rect_kf
 
-    # V1.2.2 + V1.6: V2 occupancy is planned up front: title card, topic cards, lower thirds, then motion graphics
+    # V1.8: V2 occupancy priority: opening title -> lower thirds -> anchored spoken lists & callouts -> topic cards -> selective full-screen hero cards
     reserved: list[tuple[float, float]] = [(0.0, title_sec)] if want_title else []
-    topic_cards = eg.plan_topic_cards(st, reserved) if st.rough_cut_shots or st.transcript_segments else []
     st.metadata["graphics_reserved"] = reserved
     agq.prepare_lower_thirds(st)
-    b = agq.new_agent_builder(st, agent_id="graphics", agent_role="graphics", transaction_label="Graphics Agent: animated lower thirds, titles & motion graphics")
+    for lt in st.lower_thirds:
+        reserved.append((lt.start_sec, lt.start_sec + lt.duration_sec))
+        # Upgrade lower third visual to frosted dark-glass RGBA overlay
+        try:
+            lt_png = pg.render_glass_callout_png(
+                title=lt.title,
+                badge=lt.subtitle or "PRESENTER",
+                position=str(lt.position or "top_right"),
+                accent_hex=accent,
+                out_path=gfx_dir / f"{lt.graphic_id}.png",
+            )
+            lt.kdenlive_title_xml = pg.wrap_png_as_kdenlivetitle(lt_png, width=width, height=height, duration_frames=max(4, st.sec_to_frame(lt.duration_sec)))
+        except Exception:
+            pass
+    b = agq.new_agent_builder(st, agent_id="graphics", agent_role="graphics", transaction_label="Graphics Agent: animated glowing titles, split lists & frosted-glass callouts")
     n = agq.emit_lower_third_ops(st, b)
     report: list[dict[str, Any]] = []
     lt_name, lt_spec, lt_known = eg.get_template(str(templates.get("lower_third_template", "studio_clean_bar")), "lower_third")
     lt_min, lt_max = float(rules.get("lower_third_min_sec", 3.0)), float(rules.get("lower_third_max_sec", 8.0))
     for lt in st.lower_thirds:
-        reserved.append((lt.start_sec, lt.start_sec + lt.duration_sec))
         dur_f = max(4, st.sec_to_frame(lt.duration_sec))
         anim = "slide_right" if "right" in str(lt.position) else default_anim
         kf = _add_animation(lt.graphic_id, dur_f, anim, f"lower third '{lt.title}'")
         report.append({"graphic_id": lt.graphic_id, "kind": "lower_third", "template": lt.template, "start_sec": lt.start_sec, "duration_sec": lt.duration_sec, "animation": anim, "keyframes": kf, **eg.validate_graphic(spec=lt_spec, position=lt.position, width=width, height=height, title=lt.title, subtitle=lt.subtitle, duration_sec=lt.duration_sec, min_sec=lt_min, max_sec=lt_max)})
+
+    # Spoken numbered lists & grounded key-point callouts get first pick of their exact spoken moments
+    total_sec = st.rough_cut_shots[-1].timeline_out_sec if st.rough_cut_shots else max((s.end_sec for s in st.transcript_segments), default=0.0)
+    requested_mg = mg.parse_motion_graphics_from_brief(str(st.instruction or ""), st.profile, total_sec=total_sec)
+    anchored = (eg.plan_spoken_lists(st, reserved) + eg.plan_spoken_callouts(st, reserved)) if st.transcript_segments else []
+    topic_cards = eg.plan_topic_cards(st, reserved) if st.rough_cut_shots or st.transcript_segments else []
+    cards = eg.plan_fullscreen_cards(st, reserved) if st.rough_cut_shots or st.transcript_segments else []
+    placed_mg = anchored + mg.allocate_motion_graphics_slots(requested_mg, occupied=reserved, total_sec=total_sec)
+
     tc_name, tc_spec, _ = eg.get_template("topic_card", "topic_card")
     for k, card in enumerate(topic_cards, start=1):
         dur_f = max(4, st.sec_to_frame(card["duration_sec"]))
-        xml = agq.generate_kdenlive_lower_third_xml(
-            title=card["title"], subtitle=card["subtitle"], width=width, height=height, accent_hex=accent, duration_frames=dur_f,
-            position=str(tc_spec["position"]), font_family=font, box_w_frac=float(tc_spec["box_w"]), box_h_frac=float(tc_spec["box_h"]),
-            title_px_frac=float(tc_spec["title_px"]), sub_px_frac=float(tc_spec["sub_px"]),
-        )
-        start_f = st.sec_to_frame(card["start_sec"])
         cid = f"topic_card_{k:02d}"
+        try:
+            tc_png = pg.render_glass_callout_png(
+                title=card["title"],
+                badge=card["subtitle"] or f"CHAPTER {k + 1:02d}",
+                position=str(tc_spec["position"]),
+                accent_hex=accent,
+                out_path=gfx_dir / f"{cid}.png",
+            )
+            xml = pg.wrap_png_as_kdenlivetitle(tc_png, width=width, height=height, duration_frames=dur_f)
+        except Exception:
+            xml = agq.generate_kdenlive_lower_third_xml(
+                title=card["title"], subtitle=card["subtitle"], width=width, height=height, accent_hex=accent, duration_frames=dur_f,
+                position=str(tc_spec["position"]), font_family=font, box_w_frac=float(tc_spec["box_w"]), box_h_frac=float(tc_spec["box_h"]),
+                title_px_frac=float(tc_spec["title_px"]), sub_px_frac=float(tc_spec["sub_px"]),
+            )
+        start_f = st.sec_to_frame(card["start_sec"])
         b.add_operation(
             "place_clip",
             clip_id=cid,
@@ -1151,47 +1185,64 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
         )
         kf = _add_animation(cid, dur_f, "slide_down", f"topic card '{card['title']}'")
         report.append({"graphic_id": cid, "kind": "topic_card", "template": tc_name, "start_sec": card["start_sec"], "duration_sec": card["duration_sec"], "animation": "slide_down", "keyframes": kf, **eg.validate_graphic(spec=tc_spec, position=str(tc_spec["position"]), width=width, height=height, title=card["title"], subtitle=card["subtitle"], duration_sec=card["duration_sec"], min_sec=2.5, max_sec=6.0)})
-    # V1.8 (T15): full-screen cards when the style cuts to them (a learned reference style sets the share)
-    cards = eg.plan_fullscreen_cards(st, reserved) if st.rough_cut_shots or st.transcript_segments else []
+
     fc_name, fc_spec, _ = eg.get_template("fullscreen_card", "fullscreen_card")
     for k, card in enumerate(cards, start=1):
         dur_f = max(4, st.sec_to_frame(card["duration_sec"]))
-        xml = agq.generate_kdenlive_fullscreen_card_xml(title=card["title"], subtitle=card["subtitle"], width=width, height=height, accent_hex=accent,
-                                                        duration_frames=dur_f, font_family=font)
         cid = f"card_{k:02d}"
+        try:
+            fc_png = pg.render_fullscreen_hero_png(
+                title=card["title"],
+                subtitle=card["subtitle"],
+                accent_hex=accent,
+                out_path=gfx_dir / f"{cid}.png",
+            )
+            xml = pg.wrap_png_as_kdenlivetitle(fc_png, width=width, height=height, duration_frames=dur_f)
+        except Exception:
+            xml = agq.generate_kdenlive_fullscreen_card_xml(title=card["title"], subtitle=card["subtitle"], width=width, height=height, accent_hex=accent,
+                                                            duration_frames=dur_f, font_family=font)
         b.add_operation(
             "place_clip", clip_id=cid, track_id="V2", in_frame=0, out_frame=max(0, dur_f - 1), timeline_start=st.sec_to_frame(card["start_sec"]),
             params={"clip_kind": "kdenlivetitle", "display_name": f"Card: {card['title']}", "title": card["title"], "subtitle": card["subtitle"], "template": fc_name,
                     "position": "fullscreen", "kdenlive_title_xml": xml},
-            confidence=0.8, rationale=f"Full-screen card at {card['start_sec']:.1f}s: the style spends {float(rules.get('fullscreen_card_share', 0.0)):.0%} of the programme on cards",
+            confidence=0.8, rationale=f"Full-screen glowing hero card at {card['start_sec']:.1f}s",
         )
         fc_anim = "scale_fade"
         fc_kf = _add_animation(cid, dur_f, fc_anim, f"full-screen card '{card['title']}'")
         report.append({"graphic_id": cid, "kind": "fullscreen_card", "template": fc_name, "start_sec": card["start_sec"], "duration_sec": card["duration_sec"], "animation": fc_anim,
                        "keyframes": fc_kf, **eg.validate_graphic(spec=fc_spec, position="center", width=width, height=height, title=card["title"], subtitle=card["subtitle"],
                                                                duration_sec=card["duration_sec"], min_sec=2.2, max_sec=6.0)})
+
     title_added = False
     if want_title:
         t_name, t_spec, _ = eg.get_template(str(templates.get("title_card_template", "episode_opener")), "title_card")
         dur_f = max(4, st.sec_to_frame(title_sec))
         is_learned_ref = bool((st.profile.get("reference_style") or {}).get("learned"))
         title_sub = "" if is_learned_ref else str(st.profile.get("display_name", ""))
-        # Place the opening title in the upper safe band on single-camera talking heads so it never covers the speaker's face
         title_pos = "top_center" if len([a for a in st.media_assets.values() if a.has_video]) <= 1 else "center"
-        xml = agq.generate_kdenlive_lower_third_xml(
-            title=title,
-            subtitle=title_sub,
-            width=width,
-            height=height,
-            accent_hex=accent,
-            duration_frames=dur_f,
-            position=title_pos,
-            font_family=font,
-            box_w_frac=float(t_spec["box_w"]),
-            box_h_frac=min(0.14, float(t_spec["box_h"])) if title_pos == "top_center" else float(t_spec["box_h"]),
-            title_px_frac=min(0.048, float(t_spec["title_px"])) if title_pos == "top_center" else float(t_spec["title_px"]),
-            sub_px_frac=float(t_spec["sub_px"]),
-        )
+        try:
+            ot_png = pg.render_opening_title_png(
+                title=title,
+                subtitle=title_sub,
+                accent_hex=accent,
+                out_path=gfx_dir / "title_card_001.png",
+            )
+            xml = pg.wrap_png_as_kdenlivetitle(ot_png, width=width, height=height, duration_frames=dur_f)
+        except Exception:
+            xml = agq.generate_kdenlive_lower_third_xml(
+                title=title,
+                subtitle=title_sub,
+                width=width,
+                height=height,
+                accent_hex=accent,
+                duration_frames=dur_f,
+                position=title_pos,
+                font_family=font,
+                box_w_frac=float(t_spec["box_w"]),
+                box_h_frac=min(0.14, float(t_spec["box_h"])) if title_pos == "top_center" else float(t_spec["box_h"]),
+                title_px_frac=min(0.048, float(t_spec["title_px"])) if title_pos == "top_center" else float(t_spec["title_px"]),
+                sub_px_frac=float(t_spec["sub_px"]),
+            )
         b.add_operation(
             "place_clip",
             clip_id="title_card_001",
@@ -1201,24 +1252,19 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
             timeline_start=0,
             params={"clip_kind": "kdenlivetitle", "display_name": f"Title: {title}", "title": title, "subtitle": title_sub, "template": str(templates.get("title_card_template", "episode_opener")), "position": title_pos, "kdenlive_title_xml": xml},
             confidence=0.97,
-            rationale=f"Episode title card '{title}' ({templates.get('title_card_template', 'episode_opener')})",
+            rationale=f"Animated glowing opening title '{title}'",
         )
         kf = _add_animation("title_card_001", dur_f, "slide_down" if title_pos == "top_center" else "scale_fade", f"title card '{title}'")
         report.append({"graphic_id": "title_card_001", "kind": "title_card", "template": t_name, "start_sec": 0.0, "duration_sec": title_sec, "animation": "slide_down" if title_pos == "top_center" else "scale_fade", "keyframes": kf, **eg.validate_graphic(spec=t_spec, position=title_pos, width=width, height=height, title=title, subtitle=title_sub, duration_sec=title_sec, min_sec=2.0, max_sec=6.0)})
         title_added = True
 
-    # V1.6 Intelligent Motion Graphics: scoreboards, stats, comparisons, charts, animated captions, callouts, transitions, social CTA
-    total_sec = st.rough_cut_shots[-1].timeline_out_sec if st.rough_cut_shots else max((s.end_sec for s in st.transcript_segments), default=0.0)
-    requested_mg = mg.parse_motion_graphics_from_brief(str(st.instruction or ""), st.profile, total_sec=total_sec)
-    # V1.8 (T11): lists and key-point callouts from what the speaker actually says (anchored, never from prompt prose)
-    anchored = (eg.plan_spoken_lists(st, reserved) + eg.plan_spoken_callouts(st, reserved)) if st.transcript_segments else []
-    placed_mg = anchored + mg.allocate_motion_graphics_slots(requested_mg, occupied=reserved, total_sec=total_sec)
     for idx, item in enumerate(placed_mg, start=1):
         kind = str(item["kind"])
         tmpl = mg.MOTION_TEMPLATES.get(kind, mg.MOTION_TEMPLATES["callout"])
         pos = mg.choose_non_colliding_position(kind, str(item.get("position") or tmpl["position"]), width, height, captions_active=captions_active, caption_alignment=caption_align)
         dur_f = max(4, st.sec_to_frame(item["duration_sec"]))
         start_f = st.sec_to_frame(item["start_sec"])
+        cid = f"mg_{kind}_{idx:02d}"
         xml, _bbox, val = mg.render_motion_graphic_xml(
             kind=kind,
             data=item,
@@ -1229,7 +1275,29 @@ def run_graphics(ctx: AgentContext) -> AgentOutcome:
             font_family=font,
             position=pos,
         )
-        cid = f"mg_{kind}_{idx:02d}"
+        # Upgrade callouts and numbered lists to creator-grade frosted-glass glowing RGBA overlays
+        try:
+            if kind == "numbered_list":
+                list_lines = [ln.strip() for ln in str(item.get("title") or "").splitlines() if ln.strip()]
+                nl_png = pg.render_split_list_png(
+                    header=str(item.get("subtitle") or "KEY STEPS"),
+                    items=list_lines,
+                    accent_hex=accent,
+                    out_path=gfx_dir / f"{cid}.png",
+                )
+                xml = pg.wrap_png_as_kdenlivetitle(nl_png, width=width, height=height, duration_frames=dur_f)
+            elif kind == "callout":
+                co_png = pg.render_glass_callout_png(
+                    title=str(item.get("title") or ""),
+                    badge=str(item.get("badge", "KEY POINT") or ""),
+                    subtitle=str(item.get("subtitle") or ""),
+                    position=pos,
+                    accent_hex=accent,
+                    out_path=gfx_dir / f"{cid}.png",
+                )
+                xml = pg.wrap_png_as_kdenlivetitle(co_png, width=width, height=height, duration_frames=dur_f)
+        except Exception:
+            pass
         disp = f"{kind.replace('_', ' ').title()}: {item.get('title') or item.get('metric') or kind}"
         b.add_operation(
             "place_clip",

@@ -41,17 +41,60 @@ _NO_LINE_END = frozenset({"a", "an", "the", "to", "of", "and", "in", "on", "at",
 _SOUND_TAG = {"laughter": "[LAUGHTER]", "applause": "[APPLAUSE]"}
 
 
+_TECH_NORMALIZATIONS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b(?:chagypt|chat\s*gpt)\b", re.IGNORECASE), "ChatGPT"),
+    (re.compile(r"\banti\s*-\s*gravity\b|\banti\s+gravity\b", re.IGNORECASE), "Antigravity"),
+    (re.compile(r"\bgo\s+high\s+level\b", re.IGNORECASE), "GoHighLevel"),
+    (re.compile(r"\bwhisper\s+flow\b", re.IGNORECASE), "Wispr Flow"),
+    (re.compile(r"\bpremiere\s+pro\b", re.IGNORECASE), "Premiere Pro"),
+    (re.compile(r"\bgithub\b", re.IGNORECASE), "GitHub"),
+    (re.compile(r"\byoutube\b", re.IGNORECASE), "YouTube"),
+    (re.compile(r"\blusher\b", re.IGNORECASE), "Lusha"),
+    (re.compile(r"\bprospector\b", re.IGNORECASE), "Prospector"),
+    (re.compile(r"\bclaude\b", re.IGNORECASE), "Claude"),
+    (re.compile(r"\bgrok\b", re.IGNORECASE), "Grok"),
+    (re.compile(r"\bamazon\b", re.IGNORECASE), "Amazon"),
+]
+_MID_SENTENCE_LOWER = frozenset({
+    "have", "basically", "are", "is", "was", "were", "going", "been", "then", "also",
+    "where", "what", "which", "when", "that", "there", "these", "those", "because",
+    "since", "all", "one", "make", "reaching", "getting", "goes", "his", "her", "our",
+    "and", "but", "so", "now", "or",
+})
+
+
+def repair_spoken_text(text: str) -> str:
+    """Clean ASR tech terms, collapse accidental adjacent word repeats, and fix stray mid-sentence capitals."""
+    out = str(text or "")
+    for pat, rep in _TECH_NORMALIZATIONS:
+        out = pat.sub(rep, out)
+    # Collapse accidental immediate duplicate words ("Amazon Amazon" -> "Amazon", "many many" -> "many")
+    out = re.sub(r"\b([A-Za-z]{3,})\s+\1\b", r"\1", out, flags=re.IGNORECASE)
+    # Clean stray Whisper mid-sentence capitals ("I Have" -> "I have", "and Basically" -> "and basically")
+    toks = out.split()
+    for i in range(1, len(toks)):
+        prev = toks[i - 1]
+        cur = toks[i]
+        if not et.ends_sentence(prev) and cur[0].isupper() and cur[1:].islower() and cur.lower().strip(",;:.!?") in _MID_SENTENCE_LOWER:
+            toks[i] = cur[0].lower() + cur[1:]
+    return " ".join(toks)
+
+
 def caption_rules(profile: dict[str, Any]) -> dict[str, Any]:
     from bangonpro.show_profiles.loader import get_effective_profile_settings
 
     style = dict(get_effective_profile_settings(profile)["caption_style"])
     fps = float(profile["video_spec"]["fps_num"]) / float(profile["video_spec"]["fps_den"]) if profile.get("video_spec") else 25.0
+    fmt = str(profile.get("format_type") or "").lower()
+    is_creator = fmt in ("youtube", "social", "")
+    default_cpl = 26 if is_creator else 36
+    default_max_dur = 2.8 if is_creator else 5.0
     return {
-        "max_chars_per_line": min(36, int(style.get("max_chars_per_line", 36))),
+        "max_chars_per_line": min(default_cpl, int(style.get("max_chars_per_line", default_cpl))),
         "max_lines": int(style.get("max_lines", 2)),
         "max_chars_per_sec": float(style.get("max_chars_per_sec", 20.0)),
-        "min_duration_sec": float(style.get("min_duration_sec", 1.0)),
-        "max_duration_sec": float(style.get("max_duration_sec", 6.0)),
+        "min_duration_sec": float(style.get("min_duration_sec", 0.85 if is_creator else 1.0)),
+        "max_duration_sec": min(default_max_dur, float(style.get("max_duration_sec", default_max_dur))),
         "min_gap_sec": float(style.get("min_gap_sec", round(2.0 / fps, 3))),
         "speaker_change_marker": str(style.get("speaker_change_marker", "chevron")),
         "sound_tags": bool(style.get("sound_tags", True)),
@@ -290,7 +333,7 @@ def build_cues(words: list[dict[str, Any]], rules: dict[str, Any], *, names: dic
     out: list[CaptionCue] = []
     prev_spk = None
     for c in cues:
-        text = c["text"]
+        text = repair_spoken_text(c["text"])
         if term_rules:
             text = apply_terminology(text, term_rules, names.values())
         if c["speaker_id"] != "SFX" and prev_spk is not None and c["speaker_id"] != prev_spk:

@@ -1731,12 +1731,15 @@ TimelineOperationResult KdenliveTimelineBridge::handleAddCaption(const std::shar
     // renders at ~6% of frame height cleanly across both 1080p and 4K.)
     if (subModel->getStyle().trimmed().isEmpty()) {
         const QJsonObject styleObj = op.params.value(QStringLiteral("caption_style")).toObject();
-        const QString fontName = styleObj.value(QStringLiteral("font_family")).toString(QStringLiteral("DejaVu Sans"));
+        QString fontName = styleObj.value(QStringLiteral("font_family")).toString(QStringLiteral("Helvetica Neue"));
+        if (fontName == QLatin1String("DejaVu Sans")) {
+            fontName = QStringLiteral("Helvetica Neue");
+        }
         const QString alignStr = styleObj.value(QStringLiteral("alignment")).toString(QStringLiteral("bottom_center"));
         const int alignCode = (alignStr == QLatin1String("top_center")) ? 8 : (alignStr == QLatin1String("middle_center") ? 5 : 2);
         const QString forceStyle = QStringLiteral(
-                                       "FontName=%1,FontSize=17,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00121212,"
-                                       "BackColour=&HA0000000,BorderStyle=1,Outline=2.0,Shadow=1.0,Alignment=%2,MarginV=22")
+                                       "FontName=%1,FontSize=20,Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00121212,"
+                                       "BackColour=&HA0000000,BorderStyle=1,Outline=2.4,Shadow=1.2,Alignment=%2,MarginV=28")
                                        .arg(fontName)
                                        .arg(alignCode);
         subModel->setStyle(forceStyle, m_txUndo, m_txRedo);

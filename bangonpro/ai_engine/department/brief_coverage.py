@@ -197,8 +197,9 @@ def job_reasoning_summary(job_id: str, coverage: dict[str, Any] | None = None) -
         out["message"] = f"Subscription reasoning was attempted {len(rows)} time(s) but did not answer; everything else ran on this Mac."
     else:
         out["mode"] = "local"
-        if cov.get("not_handled") and cov.get("reasoning_unavailable"):
-            out["message"] = "Processed on this Mac. Some instructions needed reasoning, but no connected subscription was available (AI Providers…)."
+        if cov.get("not_handled") and (cov.get("reasoning_unavailable") or cov.get("reasoning_error")):
+            reason = str(cov.get("reasoning_error") or "no connected subscription was available")
+            out["message"] = f"Processed on this Mac (Director reasoning skipped: {reason} — check AI Providers…)."
         elif connected:
             out["message"] = f"Processed on this Mac: your instructions were understood locally, so {connected[0]} was not needed (0 subscription calls)."
         else:
