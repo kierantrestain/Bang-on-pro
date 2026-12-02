@@ -55,7 +55,8 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T10 export | **PASS 4/4** (`7b424b432`+): master 3840x2160 @ 60000/1001 at −14.7 LUFS (bitrate raised to YouTube's 4K60 recommendation, 68 Mbit/s); three 9:16 shorts framed on the face (head estimate; was cut off at the edge on one short); the .srt matches the timeline captions frame for frame (captions were one frame long); the OTIO has the project's cuts. Opening the OTIO/XML in Premiere or Resolve is not automated | `docs/evidence/v1.8/phase2/T10/result.md`, `tests/bangonpro/acceptance/run_t10.py` |
 | T8 multi-camera | **PASS 4/4** (`8505b866a`) on the owner's two-camera podcast (four people, one shared sound mix). Sync is 0 frames off at all 46 clip edges, measured with a copy of camera 2 shifted by a known 34 frames. 13/13 speaker turns open on the speaker and 80% of speech is on the speaker's camera; one turn of each of the four voices was checked by eye. 100% of crosstalk is on the wide (synthetic side-by-side wide: none was shot). "More reaction shots": 7 → 12 cutaways with turns still on the speaker, and undo is exact. Speakers come from voices and faces when the cameras share one mix (`department/active_speaker.py`) | `docs/evidence/v1.8/phase2/T8/`, `tests/bangonpro/acceptance/run_t8.py` |
 | T15 reference-style editing | **PASS** (`5315609dc`; FX3 edited with the default profile and with the style learned from the owner's Kallaway reference, each rendered and measured by the reference's own analyser): 7 of the 8 dimensions where the default edit differs moved closer, none further. Cuts 0 → 4.4/min (reference 5.3), median shot 68 → 8.2 s (7.8), full-screen cards 0 → 23% (19%), brightness 0.40 → 0.19 (0.19), saturation 0.19 → 0.33 (0.39), warmth −0.08 → −0.26 (−0.19), loudness −14.2 → −13.6 (−13.3); pauses unchanged (FX3's are kept as meaningful) | `docs/evidence/v1.8/phase2/T15/`, `tests/bangonpro/acceptance/run_t15.py` |
-| T6, T9, T11–T14 | Not started (T12 needs unfamiliar footage) | — |
+| T13 usage limits and interruption recovery | **PASS 3/3** (`4ada69d7e`, real FX3 material): with the provider out of usage and nothing else to turn to, a Director request changes nothing and the editor reads "Nothing was changed: … available again at HH:MM (in about 2 hours) … the request is kept"; after the reset the same request goes through the real Codex subscription (title once, undo exact); a production killed with SIGKILL during the Rough Cut resumes to an edit identical to an uninterrupted run. **Not testable live:** failover between two subscriptions, because only Codex is permitted (Claude Code, Grok and Antigravity are blocked for billing safety); the owner should decide | `docs/evidence/v1.8/phase2/T13/`, `tests/bangonpro/acceptance/run_t13.py` |
+| T6, T9, T11, T12, T14 | T14 in progress (`run_t14.py`); T12 needs unfamiliar footage; T6/T9 need the app | — |
 
 T1 passes in the headless department pipeline. It still has to be confirmed **in the running app**
 (the live bridge applies the same batches); that needs a built binary — see "Open items".
@@ -362,3 +363,16 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
      conversation" (the journey now names the agent and, next run, the timecode). Not reproduced locally. Linux QA was
      cancelled twice at its 30-minute limit when apt took 26 minutes; the 60-minute limit is changed in the working copy but
      cannot be pushed until the GitHub login has the `workflow` permission.
+- **Checkpoint 6 (2 December, CI and T13)**.
+  1. *macOS CI*: the long-form revision was blocked for three 1.20 s pauses at 120.8, 159.7 and 237.0 s. They lie outside
+     the revised range ("tighten the opening"), where the previous edit is kept, but QC judged them against the tightened
+     plan. Pauses outside a revision's range or inside a lock are now the previous edit's (reported as information);
+     inside the range dead air is still an error (`e7c45bdda`).
+  2. *Linux CI*: Kdenlive's own `modeltest` timed out at 120 s once (C++, untouched by V1.8; it passed before). Watch
+     for it again.
+  3. *Moved jobs*: a copied or moved job wrote its revisions into the folder it came from (states remembered their
+     folder). Fixed (`a64ec9641`).
+  4. *T13*: passes 3/3 (see the gate table). The blocked-reasoning answer now speaks plainly in local time.
+  5. *Owner decision needed*: the brief says to keep Claude Code, Codex, Grok and Antigravity failover, but three of
+     the four are blocked in `mcp/subscriptions.py` (no check rules out paid-credit fallback). Unblocking any is the
+     owner's call.

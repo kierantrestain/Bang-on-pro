@@ -1,0 +1,60 @@
+{
+  "title": "T13 \u2014 usage limits and interruption recovery",
+  "commit": "4ada69d7e",
+  "request": "add a title that says Why YouTube Won TV",
+  "checks": [
+    {
+      "id": "T13.1",
+      "name": "Out of usage: nothing changes, nothing is called done, the answer says when reasoning is back",
+      "passed": true,
+      "value": {
+        "status": "blocked",
+        "path": "reasoning",
+        "timeline_unchanged": true,
+        "says_when": true,
+        "message": "Nothing was changed: your AI subscription has reached its usage limit or is not available. It should be available again at 12:52 (in about 2.0 hours). The request is kept and can be resumed then; edits that need no AI reasoning still work.",
+        "retry_at_given": true
+      },
+      "threshold": "unchanged timeline; not verified; the editor is told nothing changed and when reasoning is back (local time)",
+      "detail": ""
+    },
+    {
+      "id": "T13.2",
+      "name": "After the reset the request is carried out once, and undo restores the cut",
+      "passed": true,
+      "value": {
+        "status": "verified",
+        "path": "reasoning",
+        "titles_with_the_text": 1,
+        "undo_restored_exactly": true,
+        "undo": "agents"
+      },
+      "threshold": "verified; the title once; undo exact",
+      "detail": ""
+    },
+    {
+      "id": "T13.3",
+      "name": "Killed mid-agent, reported interrupted, resumed to the same edit as an uninterrupted run",
+      "passed": true,
+      "value": {
+        "killed_during": "rough_cut",
+        "status_after_kill": "interrupted",
+        "status_after_resume": "draft_ready",
+        "resume_attempts": 1,
+        "identical_to_uninterrupted": true,
+        "resume_error": null
+      },
+      "threshold": "interrupted -> resume -> draft identical to the clean run",
+      "detail": ""
+    }
+  ],
+  "provider_state_after": {
+    "codex": {
+      "kind": "ok",
+      "failures": 0,
+      "until": null
+    }
+  },
+  "not_tested_live": "failover between two subscriptions: only Codex is permitted in this release (others blocked for billing safety)",
+  "passed": true
+}

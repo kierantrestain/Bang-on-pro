@@ -34,10 +34,12 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T8 multi-camera | PASS 4/4 on the owner's podcast (`8505b866a`) |
 | T9 shortcuts and UI | **Not started** |
 | T10 export | PASS 4/4 (opening the OTIO in Premiere/Resolve is not automated) |
-| T11–T14 | **Not started** |
+| T13 provider limits and recovery | PASS 3/3 (`4ada69d7e`); live two-provider failover not testable (only Codex is permitted) |
+| T14 learning | In progress: `run_t14.py` (podcast in three episodes, simulated editor, holdout, rollback) |
+| T11, T12 | **Not started** |
 | T15 reference style | PASS (`5315609dc`) |
 | Full test suite | 314 passed, 4 skipped (`5315609dc`) |
-| CI | macOS: the long-form revision is blocked by QC (RESIDUAL_DEAD_AIR); Linux QA: cancelled at its 30-minute limit (slow apt) |
+| CI | macOS long-form revision: fixed in `e7c45bdda` (pauses kept from the previous edit); check the next run. Linux: QA job hits its 30-minute limit when apt is slow (fix needs the `workflow` scope); Kdenlive `modeltest` timed out once |
 
 ## 3. Environment on the owner's Mac (how the work was run)
 
@@ -83,11 +85,8 @@ Commands are in `TRACKER.md` ("How to run the gates locally") and in each harnes
 
 ### 5.1 CI (do first; the DMG for in-app checks comes from it)
 
-1. **macOS long-form revision**: "Tighten the opening but keep the natural conversation" finishes `completed_with_errors`
-   because QC blocks RESIDUAL_DEAD_AIR. It doesn't reproduce locally (it passes with Whisper tiny). The journey now prints
-   the blocked items with timecodes in its failure line, so read the next macOS run's log
-   (`gh run view <id> --log-failed | grep "revision completed_with_errors"`). Then find which pause the revised pacing
-   left over 1 s, and why it isn't excused as a deliberate pause.
+1. **macOS long-form revision**: blocked by QC for three 1.20 s pauses outside the revised range. Fixed in `e7c45bdda`;
+   confirm on the next macOS run (`gh run list --branch bangonpro/v1.8-integration`).
 2. **Linux QA time limit**: the job `qa-security-compliance` in `.github/workflows/ci-linux.yml` needs
    `timeout-minutes: 60` (it is 30; apt alone took 26 minutes twice). The change sits uncommitted in the owner's working copy:
    pushing workflow files needs the `workflow` scope (`gh auth refresh -s workflow`, done by the owner). Then commit
@@ -106,14 +105,8 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
 
 ### 5.3 Remaining gates
 
-- **T13: provider failover, usage limits, interruption recovery** (next up). The pieces exist: `AiProviderRegistry`, the
-  reasoning router (`mcp/reasoning.py`), failover between the subscriptions, job pause, resume and interrupted-job
-  recovery (`test_v16_reliability.py`). Still needed is a gate harness that runs a real job, then:
-  - forces the active provider to fail (a usage-limit message, a timeout, a missing CLI) mid-Director;
-  - checks the next provider takes over with the context kept;
-  - checks a job killed mid-agent resumes without duplicate edits;
-  - checks a job with no reasoning available pauses safely or offers labelled non-AI actions;
-  - records evidence.
+- **T13**: done (3/3). Open: the owner's decision on unblocking Claude Code, Grok or Antigravity (see TRACKER
+  checkpoint 6); live two-provider failover can only be tested after that.
 - **T14: learning that measurably improves results, with a holdout.** It needs `learning.py` and `intelligence.py`:
   1. Learn from corrections or approvals on a set of productions.
   2. Measure on held-out productions that defects or interventions go down.
