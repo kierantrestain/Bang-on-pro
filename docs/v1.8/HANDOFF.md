@@ -36,7 +36,8 @@ fix report"). The remaining gates are restated in §5 so this file stands on its
 | T10 export | PASS 4/4 (opening the OTIO in Premiere/Resolve is not automated) |
 | T13 provider limits and recovery | PASS 3/3 (`4ada69d7e`); live two-provider failover not testable (only Codex is permitted) |
 | T14 learning | PASS 4/4 (`96f43e768`; simulated editor, held-out episode, rollback exact) |
-| T11, T12 | **Not started** |
+| T11 zero manual edits | PASS (4 productions, 0 mandatory manual edits) |
+| T12 | **Not started** (needs unfamiliar footage from the owner) |
 | T15 reference style | PASS (`5315609dc`) |
 | Full test suite | 314 passed, 4 skipped (`5315609dc`) |
 | CI | macOS long-form revision: fixed in `e7c45bdda` (pauses kept from the previous edit); check the next run. Linux: QA job hits its 30-minute limit when apt is slow (fix needs the `workflow` scope); Kdenlive `modeltest` timed out once |
@@ -109,17 +110,8 @@ With the CI-built app and `run_in_app.py` (isolated HOME on the internal disk, b
   checkpoint 6); live two-provider failover can only be tested after that.
 - **T14**: done (4/4) with a simulated editor. Stronger evidence: real corrections from the owner on two
   productions, and a held-out third.
-- **T11: zero manual edits** (in progress). Count the timeline edits a production still needs: a QC block, or a brief
-  instruction the timeline doesn't show. For FX3 with Appendix A, the one "not done" instruction in T2's coverage is
-  "Use simple diagrams or numbered steps where the spoken content supports them". The speech does support it ("Proper TV
-  is different. Sets, multiple cameras, formats…" is a spoken list; "15.8% … Netflix 7.7" is a figure comparison), so it
-  is a real gap. Plan:
-  1. Detect spoken lists (3+ comma-separated items in one sentence; first/second/third) and figure comparisons in the
-     transcript.
-  2. Give them, with timecodes, to the Director's context and the graphics/VFX planning (`bop_add_graphic` numbered_list /
-     stat_card).
-  3. Let the coverage ledger mark such conditional instructions "not applicable" only when no list or figure exists.
-  4. Then rerun T2, and a T11 harness over the T1, T2, T8 and T15 jobs (status, QC errors, ledger not-done count).
+- **T11**: done (4 productions, 0 mandatory manual edits). Keep the ledger's "for the editor" items under review: silence
+  removal has no automatic ledger check (QC's dead-air check covers it).
 - **T12: unfamiliar footage.** The owner's podcast (new to the pipeline before 2 December) is a candidate; ask the owner
   for more footage.
 - **T6: live view** (Phase 6 live editing). Edits appear step by step on the live timeline while the playhead follows the

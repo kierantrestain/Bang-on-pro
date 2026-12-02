@@ -252,7 +252,10 @@ def subscription_access(provider: str, binary: str) -> dict[str, Any]:
         reset_times = [w["resetsAt"] for w in windows if type(w.get("resetsAt")) is int and w["resetsAt"] > time.time()]
         limited = [w["resetsAt"] for w in windows if (w.get("usedPercent") or 0) >= 100 and w.get("resetsAt") in reset_times]
         if limits.get("ordinaryUsageAllowed") is not True or any(bucket.get("rateLimitReachedType") for bucket in snapshots):
-            return {"ready": False, "message": "Codex has not confirmed included usage is available.", "retry_at": max(limited, default=None)}
+            # V1.8: the earliest reset of a full window, not the latest. Usage is checked again before every call, so a
+            # provider still limited then is simply parked again; parking until the latest reset locked an editor out
+            # until the next day while Codex already worked again (owner's Mac, 2 December).
+            return {"ready": False, "message": "Codex has not confirmed included usage is available.", "retry_at": min(limited, default=None)}
         return {"ready": True, "message": f"ChatGPT {tier.title()} included usage verified",
                 "reset_at": min(reset_times, default=None), "auth_config": auth_config}
     except (OSError, ValueError, TypeError, AttributeError):

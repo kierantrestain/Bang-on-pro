@@ -1,0 +1,59 @@
+{
+  "title": "T11 \u2014 zero mandatory manual timeline edits",
+  "commit": "6ff7ad792",
+  "productions": [
+    {
+      "production": "FX3, Appendix A brief (T2)",
+      "job": "t2f",
+      "status": "draft_ready",
+      "qc_blocked": null,
+      "qc_errors": 0,
+      "failed_agents": [],
+      "instructions": 35,
+      "done": 22,
+      "not_done": [],
+      "for_the_editor": 13,
+      "mandatory_manual_edits": 0
+    },
+    {
+      "production": "FX3, cut all the silences (T1)",
+      "job": "clean",
+      "status": "draft_ready",
+      "qc_blocked": null,
+      "qc_errors": 0,
+      "failed_agents": [],
+      "instructions": 1,
+      "done": 0,
+      "not_done": [],
+      "for_the_editor": 1,
+      "mandatory_manual_edits": 0
+    },
+    {
+      "production": "Podcast, two cameras (T8)",
+      "job": "t8b",
+      "status": "draft_ready",
+      "qc_blocked": null,
+      "qc_errors": 0,
+      "failed_agents": [],
+      "instructions": 2,
+      "done": 1,
+      "not_done": [],
+      "for_the_editor": 1,
+      "mandatory_manual_edits": 0
+    },
+    {
+      "production": "FX3 in the Kallaway style (T15)",
+      "job": "fx3_ref_kallaway",
+      "status": "draft_ready",
+      "qc_blocked": null,
+      "qc_errors": 0,
+      "failed_agents": [],
+      "instructions": 1,
+      "done": 0,
+      "not_done": [],
+      "for_the_editor": 1,
+      "mandatory_manual_edits": 0
+    }
+  ],
+  "passed": true
+}

@@ -18,3 +18,22 @@ def test_out_of_usage_says_nothing_changed_and_when_it_is_back() -> None:
     assert "T" not in msg.split("at ")[-1][:6]  # a local clock time, not an ISO timestamp
     assert "budget" in blocked_message(BudgetExhausted("daily limit"), None, now=now)
     assert "available again" not in blocked_message(BudgetExhausted("daily limit"), None, now=now)  # no time when none is known
+
+
+def test_codex_is_parked_until_its_earliest_reset_not_its_latest(monkeypatch) -> None:
+    """Codex was parked until a reset the next day while it already worked again. Usage is checked before every call, so
+    parking until the earliest reset costs at most one extra check when a later window is still full."""
+    import time
+
+    from bangonpro.ai_engine.mcp import subscriptions
+
+    now = time.time()
+    soon, later = int(now + 3600), int(now + 86400)
+    monkeypatch.setattr(subscriptions, "codex_auth_config", list)
+    monkeypatch.setattr(subscriptions, "codex_account", lambda *_: (
+        {"type": "chatgpt", "planType": "plus"},
+        {"ordinaryUsageAllowed": False, "rateLimits": {"credits": {"hasCredits": False, "unlimited": False, "balance": "0"},
+                                                       "primary": {"usedPercent": 100, "resetsAt": soon}, "secondary": {"usedPercent": 100, "resetsAt": later}}},
+    ))
+    access = subscriptions.subscription_access("codex", "/official/codex")
+    assert access["ready"] is False and access["retry_at"] == soon
