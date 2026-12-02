@@ -50,7 +50,8 @@ filled with audible non-speech sound (a laugh, an exhale) are listed in the evid
 | T2 full brief (Appendix A) | **PASS 8/8 measured checks** (`678292781`): animated title, 3 section headings, callouts only of spoken facts, punch-ins covering every jump cut (2 punch-ins; FX3's edit has one jump cut), captions, −14.1 LUFS on a melt render of the draft's sound, natural colour, a complete verified coverage report (35 instructions: 21 done with evidence, 1 not done with reason, 13 for the editor). T2.6 is judged as the owner decided on 1 December: every jump cut covered and at least 2 punch-ins (the spec's "covering at least 2 jump cuts" cannot hold on a clip whose edit has one). Opening, order and ending are for a person to judge (first and last sentences in the report) | `docs/evidence/v1.8/phase2/T2/final/` |
 | T7 manual edits respected | **PASS (headless)**: a hand trim of the draft survives "tighten the pacing" (the editor's changed range is locked and their cut kept; their version is saved beside the draft); a locked range is never modified (existing tests). Not yet verified in the app | `test_a_hand_trim_survives_a_pacing_revision` |
 | T10 export | **PASS 4/4** (`7b424b432`+): master 3840x2160 @ 60000/1001 at −14.7 LUFS (bitrate raised to YouTube's 4K60 recommendation, 68 Mbit/s); three 9:16 shorts framed on the face (head estimate; was cut off at the edge on one short); the .srt matches the timeline captions frame for frame (captions were one frame long); the OTIO has the project's cuts. Opening the OTIO/XML in Premiere or Resolve is not automated | `docs/evidence/v1.8/phase2/T10/result.md`, `tests/bangonpro/acceptance/run_t10.py` |
-| T6, T8, T9, T11–T15 | Not started (T8 needs a real multi-camera sample; T12 unfamiliar footage; T15 approved reference edits) | — |
+| T8 multi-camera | **PASS 4/4** (`8505b866a`) on the owner's two-camera podcast (four people, one shared sound mix). Sync is 0 frames off at all 46 clip edges, measured with a copy of camera 2 shifted by a known 34 frames. 13/13 speaker turns open on the speaker and 80% of speech is on the speaker's camera; one turn of each of the four voices was checked by eye. 100% of crosstalk is on the wide (synthetic side-by-side wide: none was shot). "More reaction shots": 7 → 12 cutaways with turns still on the speaker, and undo is exact. Speakers come from voices and faces when the cameras share one mix (`department/active_speaker.py`) | `docs/evidence/v1.8/phase2/T8/`, `tests/bangonpro/acceptance/run_t8.py` |
+| T6, T9, T11–T15 | Not started (T12 unfamiliar footage; T15 reference edits: the owner's references are a Kallaway video and a personal-brands explainer) | — |
 
 T1 passes in the headless department pipeline. It still has to be confirmed **in the running app**
 (the live bridge applies the same batches); that needs a built binary — see "Open items".
@@ -309,3 +310,25 @@ T1 passes in the headless department pipeline. It still has to be confirmed **in
   memory grows with programme length and graphics. A long 4K export must be measured before release.
 - **Next**: find the agent that fails in the macOS CI revision; the full T3 request set on FX3, judged independently; caption alignment (T1.7, needs an aligner
   model); rollback (T4); the Linux-only stdio test (read its new failure message on CI).
+- **Checkpoint 4 (2 December, T8 on the owner's podcast)**. Two cameras, four people, and one sound mix on both cameras.
+  What it exposed, and what changed:
+  1. *Shared sound*: the transcription tells speakers apart by microphone loudness, so one mix gave one speaker and every
+     cut went to camera 1 plus timed cutaways. The product now measures whether the cameras carry one mix: the spread of
+     the level difference between cameras, 0.00 dB here, while separate microphones swing by several dB. When they do,
+     it finds speakers from voices and faces. The voice side is WeSpeaker ResNet34 embeddings with spectral clustering
+     (an eigengap picks the number of voices; long shows are clustered on a 2,000-window sample). The face side is YuNet
+     faces followed as seats; still faces (the TV poster) are left out, and each voice goes to the mouth that moves while
+     it talks, closer angles before a wide. The transcript is relabelled word by word and `active_speakers.json` says who
+     is who. Both models are in the Model Manager catalogue with SHA-256 and licences (MIT; CC BY 4.0 weights).
+  2. *Roles*: ingest gave every unnamed camera the role "wide". Roles now come from the faces each camera frames.
+     Without a real wide, crosstalk and quick exchanges follow whoever has the floor.
+  3. *Cut rules*: a cutaway never covers the first moments of someone starting to talk. A jump-cut cover changes angle
+     exactly at the splice (it used to straddle it, moving the jump into the cover). The dialogue stays on one source
+     when the cameras share sound (two words were clipped at audio switches).
+  4. *Dead air*: Whisper stretched "the" over a 1.15 s hesitation, so no pause cut could reach it. A word now never holds
+     0.6 s of silence; the leftover sound goes to the neighbouring word it touches.
+  5. *Revisions*: "more reaction shots" read the raw profile key, which could have made fewer, and it only changed which
+     angle a cutaway used. It now also shortens the longest shot and the cutaway interval. The quality loop no longer
+     undoes a cutting rhythm the editor asked for (it had raised the minimum shot twice).
+  6. *transcript.json* was not written when the transcript came from the cache; it is now rebuilt every run.
+  7. *Not verified yet*: none of this in the running app; no hour-long multicam show has been run.

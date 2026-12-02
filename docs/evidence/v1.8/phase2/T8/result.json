@@ -1,0 +1,217 @@
+{
+  "title": "T8 \u2014 multi-camera",
+  "jobs": {
+    "two_cameras": "t8b",
+    "shifted_copy": "t8sync",
+    "with_wide": "t8wide"
+  },
+  "commit": "8505b866a",
+  "speaker_turns": [
+    {
+      "speaker": "Speaker 1",
+      "start": 0.0,
+      "end": 14.3,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 2",
+      "start": 14.94,
+      "end": 17.66,
+      "camera": "cam_2",
+      "on_screen_at_open": "cam_2",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 1",
+      "start": 17.66,
+      "end": 20.9,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_2",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 2",
+      "start": 23.94,
+      "end": 26.56,
+      "camera": "cam_2",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 1",
+      "start": 27.28,
+      "end": 42.6,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 4",
+      "start": 43.46,
+      "end": 50.2,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 1",
+      "start": 50.82,
+      "end": 53.6,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 4",
+      "start": 53.6,
+      "end": 79.88,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 3",
+      "start": 79.88,
+      "end": 96.44,
+      "camera": "cam_2",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 1",
+      "start": 98.7,
+      "end": 102.08,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 4",
+      "start": 103.18,
+      "end": 105.18,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_2",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 4",
+      "start": 107.0,
+      "end": 109.22,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    },
+    {
+      "speaker": "Speaker 1",
+      "start": 109.34,
+      "end": 112.51,
+      "camera": "cam_1",
+      "on_screen_at_open": "cam_1",
+      "opened_on_speaker": true
+    }
+  ],
+  "identity": [
+    {
+      "turn": [
+        28.0,
+        34.0
+      ],
+      "verified": "cam_1 x~0.55",
+      "detected_speaker": "Speaker 1",
+      "detected": "cam_1 x=0.5538",
+      "ok": true
+    },
+    {
+      "turn": [
+        14.9,
+        17.3
+      ],
+      "verified": "cam_2 x~0.78",
+      "detected_speaker": "Speaker 2",
+      "detected": "cam_2 x=0.7817",
+      "ok": true
+    },
+    {
+      "turn": [
+        84.0,
+        90.0
+      ],
+      "verified": "cam_2 x~0.41",
+      "detected_speaker": "Speaker 3",
+      "detected": "cam_2 x=0.4127",
+      "ok": true
+    },
+    {
+      "turn": [
+        57.8,
+        60.8
+      ],
+      "verified": "cam_1 x~0.24",
+      "detected_speaker": "Speaker 4",
+      "detected": "cam_1 x=0.2355",
+      "ok": true
+    }
+  ],
+  "checks": [
+    {
+      "id": "T8.1",
+      "name": "Angles synced to within 1 frame (camera 2 copy shifted by a known amount)",
+      "passed": true,
+      "value": {
+        "clips_checked": 23,
+        "points": 46,
+        "max_error_frames": 0,
+        "reported_offset_frames": -34,
+        "true_offset_frames": -34
+      },
+      "threshold": "<= 1 frame at every clip edge; reported offset = true shift",
+      "detail": ""
+    },
+    {
+      "id": "T8.2",
+      "name": "Cuts follow the active speaker",
+      "passed": true,
+      "value": {
+        "turns_opened_on_speaker": "13/13",
+        "speech_on_speaker": 0.8016,
+        "identity_verified": "4/4",
+        "speakers": 4,
+        "how_found": "the cameras carry the same sound (level difference varies 0.00 dB; separate microphones vary far more)"
+      },
+      "threshold": "every turn >= 2 s opens on the speaker within 1 s; speech on speaker >= 70%; identity matches the eye check",
+      "detail": ""
+    },
+    {
+      "id": "T8.3",
+      "name": "Wide shots on crosstalk (three cameras: the two shot + a synthetic side-by-side wide)",
+      "passed": true,
+      "value": {
+        "crosstalk_sec": 4.68,
+        "on_wide": 1.0,
+        "role_given_to_the_wide": "wide",
+        "turns_opened_on_speaker_or_wide": "13/13"
+      },
+      "threshold": ">= 80% of crosstalk on the wide; the wide recognised from the faces it frames",
+      "detail": ""
+    },
+    {
+      "id": "T8.4",
+      "name": "\"more reaction shots\" increases them",
+      "passed": true,
+      "value": {
+        "cutaways_before": 7,
+        "cutaways_after": 12,
+        "turns_opened_after": "13/13",
+        "speech_on_speaker_after": 0.7135,
+        "path": "rules",
+        "undo_restored_exactly": true,
+        "undo": null
+      },
+      "threshold": "more cutaways to listeners; turns still open on the speaker; undo restores the cut",
+      "detail": ""
+    }
+  ],
+  "passed": true
+}
